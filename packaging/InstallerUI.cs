@@ -350,10 +350,33 @@ internal sealed class NovaInstaller : Form
     private void InstallWorker(object sender, DoWorkEventArgs e)
     {
         InstallOptions options = (InstallOptions)e.Argument;
+#if NOVA_VPN_ONLY_BETA
+        bool managesGuard = CanInstallVpnOnlyGuard(options.Target);
+        bool registeredGuard = managesGuard && InstallerGuardSafety.PrepareVpnOnlyBetaRoot(options.Target);
+        if (!managesGuard) InstallerGuardSafety.DemandCanModify(options.Target);
+        // The desktop holds a shared installation lease for its lifetime.
+        // Close only this installation's desktop before requesting the writer lease.
+        StopInstalledComponent(options.Target, "NOVA VPN.exe");
+        bool stoppedGuard = false;
+        try
+        {
+#else
         InstallerGuardSafety.DemandCanModify(options.Target);
         Directory.CreateDirectory(options.Target);
+#endif
         worker.ReportProgress(0, "Завершение компонентов прежней версии…");
-        using (var transaction = InstallerFileTransaction.BeginRecovered(options.Target, delegate { InstallerGuardSafety.DemandCanModify(options.Target); StopInstalledComponents(options.Target); InstallerUninstallTransaction.RecoverInstalledUnderLease(options.Target); }))
+        using (var transaction = InstallerFileTransaction.BeginRecovered(options.Target, delegate
+        {
+#if NOVA_VPN_ONLY_BETA
+            if (registeredGuard)
+            {
+                RunBetaGuardSetup(options.Target, "--stop-guard-for-update");
+                stoppedGuard = true;
+            }
+#endif
+            StopInstalledComponents(options.Target);
+            InstallerUninstallTransaction.RecoverInstalledUnderLease(options.Target);
+        }))
         {
         List<string> installed = new List<string>();
         List<string> emptyDirectories = new List<string>();
@@ -397,7 +420,9 @@ internal sealed class NovaInstaller : Form
         transaction.PrepareRegistry(DisplayVersion, options.DesktopShortcut);
         transaction.PrepareShortcuts(options.DesktopShortcut);
         worker.ReportProgress(100, "Замена подготовленных файлов…");
+#if !NOVA_VPN_ONLY_BETA
         InstallerGuardSafety.DemandCanModify(options.Target);
+#endif
         transaction.Apply();
         foreach (string directory in emptyDirectories) Directory.CreateDirectory(directory);
 
@@ -405,32 +430,81 @@ internal sealed class NovaInstaller : Form
         transaction.ApplyRegistry();
         transaction.Complete();
         }
+#if NOVA_VPN_ONLY_BETA
+        }
+        finally
+        {
+            // The file transaction has committed or rolled back before SCM opens the executable.
+            if (stoppedGuard) RunBetaGuardSetup(options.Target, "--start-registered-guard");
+        }
+        if (managesGuard && !registeredGuard)
+        {
+            RunBetaGuardSetup(options.Target, "--register-guard");
+            RunBetaGuardSetup(options.Target, "--start-registered-guard");
+        }
+#endif
     }
+
+#if NOVA_VPN_ONLY_BETA
+    private static bool CanInstallVpnOnlyGuard(string target)
+    {
+        if (!String.Equals(target, InstallerFileSafety.DefaultRoot, StringComparison.OrdinalIgnoreCase)) return false;
+        using (var key = Registry.LocalMachine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))
+        {
+            int build;
+            return key != null && String.Equals(key.GetValue("InstallationType") as string, "Client", StringComparison.Ordinal)
+                && Int32.TryParse(key.GetValue("CurrentBuildNumber") as string, out build) && build >= 22000;
+        }
+    }
+
+    private static void RunBetaGuardSetup(string root, string command)
+    {
+        RunBetaGuardTool(root, "NOVA Guard Setup.exe", command);
+    }
+
+    private static void RunBetaGuardTool(string root, string file, string command)
+    {
+        string setup = InstallerFileSafety.Resolve(root, file);
+        InstallerGuardSafety.ValidateVpnOnlyBetaPath(root, true);
+        InstallerGuardSafety.ValidateVpnOnlyBetaPath(setup, false);
+        using (var child = Process.Start(new ProcessStartInfo(setup, command)
+        {
+            WorkingDirectory = root,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        }))
+        {
+            if (child == null || !child.WaitForExit(55000) || child.ExitCode != 0)
+                throw new IOException("Служба NOVA не подтвердила операцию. Проверьте её состояние перед повтором.");
+        }
+    }
+#endif
 
     private static void StopInstalledComponents(string target)
     {
         // Stop the owner first: an older client can immediately respawn a killed core.
         foreach (string relative in new[] { "NOVA VPN.exe", "NOVA Core Host.exe", "core\\sing-box.exe", "core\\reality-client.exe", "zapret\\current\\bin\\winws.exe" })
+            StopInstalledComponent(target, relative);
+    }
+
+    private static void StopInstalledComponent(string target, string relative)
+    {
+        string expected = Path.GetFullPath(Path.Combine(target, relative));
+        foreach (Process candidate in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(relative)))
+        using (candidate)
         {
-            string expected = Path.GetFullPath(Path.Combine(target, relative));
-            foreach (Process candidate in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(relative)))
-            using (candidate)
+            // Never stop another VPN's process merely because its name matches.
+            string actual = ProcessImagePath(candidate.Id);
+            if (actual == null || !String.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) continue;
+            try
             {
-                // Never stop another VPN's core merely because its process name matches.
-                string actual = ProcessImagePath(candidate.Id);
-                if (actual == null || !String.Equals(actual, expected, StringComparison.OrdinalIgnoreCase)) continue;
-                try
-                {
-                    if (!candidate.HasExited && relative == "NOVA VPN.exe")
-                    {
-                        if (candidate.CloseMainWindow()) candidate.WaitForExit(5000);
-                    }
-                    if (!candidate.HasExited) candidate.Kill();
-                    if (!candidate.WaitForExit(5000))
-                        throw new IOException("Компонент NOVA ещё завершает работу: " + Path.GetFileName(relative));
-                }
-                catch (InvalidOperationException) { } // Exited between discovery and termination.
+                if (!candidate.HasExited && relative == "NOVA VPN.exe" &&
+                    candidate.CloseMainWindow()) candidate.WaitForExit(5000);
+                if (!candidate.HasExited) candidate.Kill();
+                if (!candidate.WaitForExit(5000))
+                    throw new IOException("Компонент NOVA ещё завершает работу: " + Path.GetFileName(relative));
             }
+            catch (InvalidOperationException) { } // Exited between discovery and termination.
         }
     }
 
@@ -455,7 +529,9 @@ internal sealed class NovaInstaller : Form
             string path = SafeInstallPath(target, String.IsNullOrEmpty(entry.Name) ? relative.TrimEnd('\\', '/') : relative);
             if (String.IsNullOrEmpty(entry.Name)) continue;
             if (!File.Exists(path)) continue;
-            try { using (var file = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { } }
+            // The transaction moves the existing file intact. An exclusive read
+            // identifies sharing conflicts without demanding writes to read-only payloads.
+            try { using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None)) { } }
             catch (IOException)
             {
                 throw new IOException("Файл занят: " + path + ". Закройте NOVA VPN и повторите установку. Файлы приложения ещё не заменялись.");
@@ -502,10 +578,36 @@ internal sealed class NovaInstaller : Form
 
         try
         {
+#if NOVA_VPN_ONLY_BETA
+            bool managesGuard = CanInstallVpnOnlyGuard(install);
+            bool registeredGuard = managesGuard && InstallerGuardSafety.PrepareVpnOnlyBetaRoot(install);
+            if (!managesGuard) InstallerGuardSafety.DemandCanModify(install);
+#else
             InstallerGuardSafety.DemandCanModify(install);
+#endif
             using (InstallerFileTransaction.AcquireRootLease(install))
             {
-            InstallerGuardSafety.DemandCanModify(install);
+#if NOVA_VPN_ONLY_BETA
+            // Verify the complete uninstall manifest before changing privileged state.
+            if (registeredGuard)
+            {
+                InstallerFileSafety.ReadUninstallPaths(install);
+                RunBetaGuardSetup(install, "--stop-guard-for-update");
+                try
+                {
+                    RunBetaGuardTool(install, "NOVA Guard Recovery.exe", "--clear-vpn-only-for-uninstall");
+                    RunBetaGuardSetup(install, "--unregister-stopped-vpn-only");
+                }
+                catch
+                {
+                    // When the SCM object was not removed, restore its lifecycle.
+                    // A pending deletion will fail the service identity check and
+                    // keep the uninstall transaction unstarted.
+                    try { RunBetaGuardSetup(install, "--start-registered-guard"); } catch { }
+                    throw;
+                }
+            }
+#endif
             StopInstalledComponents(install);
             bool recoveredRemoval = InstallerUninstallTransaction.RecoverInstalledUnderLease(install);
             if (recoveredRemoval && !File.Exists(Path.Combine(install, "install-manifest.txt"))) { MessageBox.Show("Предыдущее удаление NOVA VPN завершено.", ProductName, MessageBoxButtons.OK, MessageBoxIcon.Information); return; }

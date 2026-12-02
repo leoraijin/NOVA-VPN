@@ -2,7 +2,8 @@ param(
     [string]$CompilerPath,
     [string]$OutputPath,
     [string]$DependencyPath,
-    [switch]$Release
+    [switch]$Release,
+    [switch]$VpnOnlyBeta
 )
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
@@ -46,6 +47,7 @@ $compilerArgs += "/resource:$source\NovaVpn\Assets\vps-managed-agent.py,NovaVpn.
 foreach($item in $project.SelectNodes("//*[local-name()='Compile']")) { $compilerArgs += Join-Path $source ([string]$item.Include) }
 $compilerArgs += "/reference:$source\libs\zxing.dll"
 $compilerArgs += "/reference:$DependencyPath\YamlDotNet.dll"
+if ($VpnOnlyBeta) { $compilerArgs += '/define:NOVA_VPN_ONLY_BETA' }
 & $CompilerPath @compilerArgs
 if ($LASTEXITCODE -ne 0) { throw "Client compilation failed: $LASTEXITCODE" }
 foreach ($file in @('zxing.dll','LICENSE-ZXing.txt')) { Copy-Item -LiteralPath "$source\libs\$file" -Destination $OutputPath -Force }
@@ -55,9 +57,11 @@ Copy-Item -LiteralPath (Join-Path $source 'libs\LICENSE-YamlDotNet.txt') -Destin
 if ($LASTEXITCODE -ne 0) { throw 'Core host compilation failed.' }
 & $CompilerPath /nologo /target:exe /langversion:latest "/out:$OutputPath\NOVA Traffic Guard.exe" "/reference:$OutputPath\NOVA VPN.exe" "/reference:$framework\System.ServiceProcess.dll" "$source\packaging\TrafficGuardServiceEntry.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Traffic guard service compilation failed.' }
-$recoverySources = @('TrafficGuardPolicy','TrafficGuardNative','TrafficGuardReadback','TrafficGuardRecovery','TrafficGuardMachineJournalSecurity','TrafficGuardServiceIdentity','TrafficGuardOwnerPolicy','PrivateRuntimeFiles') | ForEach-Object { Join-Path $source "NovaVpn\$_.cs" }
-& $CompilerPath /nologo /target:exe /langversion:latest "/out:$OutputPath\NOVA Guard Recovery.exe" "/win32manifest:$source\$manifest" "/reference:$framework\System.Security.dll" "/reference:$framework\System.Web.Extensions.dll" @recoverySources "$source\packaging\GuardRecoveryEntry.cs"
+$recoverySources = @('TrafficGuardPolicy','TrafficGuardNative','TrafficGuardReadback','VpnOnlyAppPolicy','VpnOnlyWfp','VpnOnlyIntent','TrafficGuardRecovery','TrafficGuardMachineJournalSecurity','TrafficGuardServiceIdentity','TrafficGuardOwnerPolicy','PrivateRuntimeFiles') | ForEach-Object { Join-Path $source "NovaVpn\$_.cs" }
+$setupFlags = @()
+if ($VpnOnlyBeta) { $setupFlags += '/define:NOVA_VPN_ONLY_BETA' }
+& $CompilerPath /nologo /target:exe /langversion:latest @setupFlags "/out:$OutputPath\NOVA Guard Recovery.exe" "/win32manifest:$source\$manifest" "/reference:$framework\System.Security.dll" "/reference:$framework\System.Web.Extensions.dll" @recoverySources "$source\packaging\GuardRecoveryEntry.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Standalone recovery compilation failed.' }
-& $CompilerPath /nologo /target:exe /langversion:latest "/out:$OutputPath\NOVA Guard Setup.exe" "/win32manifest:$source\$manifest" "/reference:$framework\System.Security.dll" "/reference:$framework\System.Web.Extensions.dll" @recoverySources "$source\NovaVpn\TrafficGuardRegistration.cs" "$source\packaging\GuardSetupEntry.cs"
+& $CompilerPath /nologo /target:exe /langversion:latest @setupFlags "/out:$OutputPath\NOVA Guard Setup.exe" "/win32manifest:$source\$manifest" "/reference:$framework\System.Security.dll" "/reference:$framework\System.Web.Extensions.dll" @recoverySources "$source\NovaVpn\TrafficGuardRegistration.cs" "$source\packaging\GuardSetupEntry.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Standalone guard setup compilation failed.' }
 Write-Output "Built client, core host, inactive service and standalone guard recovery/setup: $OutputPath"

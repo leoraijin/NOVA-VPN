@@ -45,6 +45,8 @@ internal static class GuardWfp
         Port = new Guid("c35a604d-d22b-4e1a-91b4-68f674ee674b"), Protocol = new Guid("3971ef2b-623e-4f9a-8cb1-6e79b806b9a7"),
         LocalInterface = new Guid("4cd62a49-59c3-4969-b7f3-bda5d32890a4"), Flags = new Guid("632ce23b-5167-435c-86d7-e903684aa80c"),
         User = new Guid("af043a0a-b34d-4f86-979c-c90371af6e66");
+    internal static readonly Guid NextHopInterface = new Guid("93ae8f5b-7f6f-4719-98c8-14e97429ef04"),
+        ArrivalInterface = new Guid("618a9b6d-386b-4136-ad6e-b51587cfb1cd");
     internal static Guid LayerKey(GuardLayer layer) => new Guid(new[] {
         "c38d57d1-05a7-4c33-904f-7fbceee60e82", "4a72393b-319f-44bc-84c3-ba54dcb3b6b4",
         "e1cd9fe7-f4b5-4273-96c0-592e487b8650", "a3b42c97-9f04-4672-b87e-cee9c483257f",
@@ -119,20 +121,25 @@ internal sealed class GuardNativeArena : IDisposable
             case GuardField.RemotePort: result.Field = GuardWfp.Port; result.Value = new GuardWfp.Value { Type = 2, Data = new GuardWfp.Union { U16 = ushort.Parse(condition.Value, CultureInfo.InvariantCulture) } }; break;
             case GuardField.Protocol: result.Field = GuardWfp.Protocol; result.Value = new GuardWfp.Value { Type = 1, Data = new GuardWfp.Union { U8 = byte.Parse(condition.Value, CultureInfo.InvariantCulture) } }; break;
             case GuardField.LocalInterface: result.Field = GuardWfp.LocalInterface; result.Value = UInt64(ulong.Parse(condition.Value, CultureInfo.InvariantCulture)); break;
+            case GuardField.NextHopInterface: result.Field = GuardWfp.NextHopInterface; result.Value = UInt64(ulong.Parse(condition.Value, CultureInfo.InvariantCulture)); break;
+            case GuardField.ArrivalInterface: result.Field = GuardWfp.ArrivalInterface; result.Value = UInt64(ulong.Parse(condition.Value, CultureInfo.InvariantCulture)); break;
             case GuardField.Loopback: result.Field = GuardWfp.Flags; result.Match = 6; result.Value = new GuardWfp.Value { Type = 3, Data = new GuardWfp.Union { U32 = 1 } }; break;
             default: throw new NotSupportedException();
         }
         return result;
     }
     public GuardWfp.Filter Filter(GuardFilter source, string fingerprint)
+        => Filter(source, fingerprint, TrafficGuardCompiler.ProviderKey, TrafficGuardCompiler.SublayerKey, "NOVA Traffic Guard");
+
+    internal GuardWfp.Filter Filter(GuardFilter source, string fingerprint, Guid provider, Guid sublayer, string name)
     {
         var conditions = source.Conditions.Select(Condition).ToArray(); int size = Marshal.SizeOf<GuardWfp.Condition>();
         IntPtr list = IntPtr.Zero;
         if (conditions.Length > 0) { list = Marshal.AllocHGlobal(size * conditions.Length); allocations.Add(list); for (int i = 0; i < conditions.Length; i++) Marshal.StructureToPtr(conditions[i], IntPtr.Add(list, i * size), false); }
         byte[] annotation = Encoding.UTF8.GetBytes(fingerprint);
-        return new GuardWfp.Filter { Key = source.Key, Display = new GuardWfp.Display { Name = Text("NOVA Traffic Guard / " + source.Role) },
-            Flags = source.Flags, Provider = Struct(TrafficGuardCompiler.ProviderKey), ProviderData = new GuardWfp.Blob { Size = (uint)annotation.Length, Data = Bytes(annotation) },
-            Layer = GuardWfp.LayerKey(source.Layer), Sublayer = TrafficGuardCompiler.SublayerKey, Weight = UInt64(source.Weight), Count = (uint)conditions.Length, Conditions = list,
+        return new GuardWfp.Filter { Key = source.Key, Display = new GuardWfp.Display { Name = Text(name + " / " + source.Role) },
+            Flags = source.Flags, Provider = Struct(provider), ProviderData = new GuardWfp.Blob { Size = (uint)annotation.Length, Data = Bytes(annotation) },
+            Layer = GuardWfp.LayerKey(source.Layer), Sublayer = sublayer, Weight = UInt64(source.Weight), Count = (uint)conditions.Length, Conditions = list,
             Action = new GuardWfp.Action { Type = source.Permit ? 0x1002u : 0x1001u } };
     }
     public IntPtr Security()
@@ -289,10 +296,12 @@ public sealed partial class TrafficGuardNativeStore : IDisposable, IGuardRecover
         try { var filters = OwnedFilters(); return new TrafficGuardNativeSnapshot { FilterCount = filters.Count, PersistentCount = filters.Count(f => (f.Flags & 1) != 0), BootCount = filters.Count(f => (f.Flags & 2) != 0), DisabledCount = filters.Count(f => (f.Flags & 0x20) != 0) }; }
         finally { GuardWfp.FwpmTransactionAbort0(engine); }
     }
-    public void ValidateLayers(TrafficGuardPlan plan)
+    public void ValidateLayers(TrafficGuardPlan plan) => ValidateFilterLayers(plan.Filters);
+
+    private void ValidateFilterLayers(IEnumerable<GuardFilter> filters)
     {
         using (var arena = new GuardNativeArena())
-        foreach (var group in plan.Filters.GroupBy(f => f.Layer))
+        foreach (var group in filters.GroupBy(f => f.Layer))
         {
             Guid key = GuardWfp.LayerKey(group.Key); IntPtr pointer = IntPtr.Zero;
             try
@@ -324,7 +333,8 @@ public sealed partial class TrafficGuardNativeStore : IDisposable, IGuardRecover
             using (var arena = new GuardNativeArena())
             {
                 if (HasPotentialForeignOverride(plan)) throw new InvalidOperationException("Potential conflicting WFP policy; Traffic Guard activation refused.");
-                EnsureProvider(arena);
+                EnsureProvider(arena, TrafficGuardCompiler.ProviderKey, TrafficGuardCompiler.SublayerKey,
+                    TrafficGuardCompiler.ServiceName, "NOVA VPN Traffic Guard");
                 foreach (var old in OwnedFilters()) { Guid key = old.Key; GuardWfp.Check(GuardWfp.FwpmFilterDeleteByKey0(engine, ref key)); }
                 foreach (var rule in plan.Filters.Where(rule => !IsDynamicCoreRule(plan, rule))) { var filter = arena.Filter(rule, plan.Fingerprint); GuardWfp.Check(GuardWfp.FwpmFilterAdd0(engine, ref filter, arena.Security(), out _)); }
                 GuardWfp.Check(GuardWfp.FwpmTransactionCommit0(engine)); committed = true;
@@ -387,22 +397,22 @@ public sealed partial class TrafficGuardNativeStore : IDisposable, IGuardRecover
         try { foreach (var old in OwnedFilters()) { Guid key = old.Key; GuardWfp.Check(GuardWfp.FwpmFilterDeleteByKey0(engine, ref key)); } GuardWfp.Check(GuardWfp.FwpmTransactionCommit0(engine)); committed = true; }
         finally { if (!committed) GuardWfp.FwpmTransactionAbort0(engine); }
     }
-    private void EnsureProvider(GuardNativeArena arena)
+    private void EnsureProvider(GuardNativeArena arena, Guid provider, Guid sublayer, string service, string name, ushort weight = TrafficGuardCompiler.SublayerWeight)
     {
-        Guid key = TrafficGuardCompiler.ProviderKey; IntPtr pointer = IntPtr.Zero;
+        Guid key = provider; IntPtr pointer = IntPtr.Zero;
         uint found = GuardWfp.FwpmProviderGetByKey0(engine, ref key, out pointer);
         try
         {
-            if (found == 0) { var existing = Marshal.PtrToStructure<GuardWfp.Provider>(pointer); if ((existing.Flags & 1) == 0 || (existing.Flags & 0x10) != 0 || Marshal.PtrToStringUni(existing.ServiceName) != TrafficGuardCompiler.ServiceName) throw new InvalidOperationException("Поставщик WFP отключён или имеет другую регистрацию."); }
-            else if (found == 0x80320005) { var provider = new GuardWfp.Provider { Key = key, Flags = 1, Display = new GuardWfp.Display { Name = arena.Text("NOVA VPN Traffic Guard") }, ServiceName = arena.Text(TrafficGuardCompiler.ServiceName) }; GuardWfp.Check(GuardWfp.FwpmProviderAdd0(engine, ref provider, arena.Security())); }
+            if (found == 0) { var existing = Marshal.PtrToStructure<GuardWfp.Provider>(pointer); if ((existing.Flags & 1) == 0 || (existing.Flags & 0x10) != 0 || Marshal.PtrToStringUni(existing.ServiceName) != service) throw new InvalidOperationException("Поставщик WFP отключён или имеет другую регистрацию."); }
+            else if (found == 0x80320005) { var entry = new GuardWfp.Provider { Key = key, Flags = 1, Display = new GuardWfp.Display { Name = arena.Text(name) }, ServiceName = service == null ? IntPtr.Zero : arena.Text(service) }; GuardWfp.Check(GuardWfp.FwpmProviderAdd0(engine, ref entry, arena.Security())); }
             else GuardWfp.Check(found);
         }
         finally { if (pointer != IntPtr.Zero) GuardWfp.FwpmFreeMemory0(ref pointer); }
-        key = TrafficGuardCompiler.SublayerKey; found = GuardWfp.FwpmSubLayerGetByKey0(engine, ref key, out pointer);
+        key = sublayer; found = GuardWfp.FwpmSubLayerGetByKey0(engine, ref key, out pointer);
         try
         {
-            if (found == 0) { var existing = Marshal.PtrToStructure<GuardWfp.Sublayer>(pointer); if (existing.Provider == IntPtr.Zero || Marshal.PtrToStructure<Guid>(existing.Provider) != TrafficGuardCompiler.ProviderKey || (existing.Flags & 1) == 0 || existing.Weight != TrafficGuardCompiler.SublayerWeight) throw new InvalidOperationException("Подслой WFP имеет другую регистрацию или приоритет."); }
-            else if (found == 0x80320007) { var sublayer = new GuardWfp.Sublayer { Key = key, Flags = 1, Display = new GuardWfp.Display { Name = arena.Text("NOVA VPN Traffic Guard") }, Provider = arena.Struct(TrafficGuardCompiler.ProviderKey), Weight = TrafficGuardCompiler.SublayerWeight }; GuardWfp.Check(GuardWfp.FwpmSubLayerAdd0(engine, ref sublayer, arena.Security())); }
+            if (found == 0) { var existing = Marshal.PtrToStructure<GuardWfp.Sublayer>(pointer); if (existing.Provider == IntPtr.Zero || Marshal.PtrToStructure<Guid>(existing.Provider) != provider || (existing.Flags & 1) == 0 || existing.Weight != weight) throw new InvalidOperationException("Подслой WFP имеет другую регистрацию или приоритет."); }
+            else if (found == 0x80320007) { var entry = new GuardWfp.Sublayer { Key = key, Flags = 1, Display = new GuardWfp.Display { Name = arena.Text(name) }, Provider = arena.Struct(provider), Weight = weight }; GuardWfp.Check(GuardWfp.FwpmSubLayerAdd0(engine, ref entry, arena.Security())); }
             else GuardWfp.Check(found);
         }
         finally { if (pointer != IntPtr.Zero) GuardWfp.FwpmFreeMemory0(ref pointer); }

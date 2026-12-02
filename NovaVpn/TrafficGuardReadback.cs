@@ -155,7 +155,8 @@ public sealed partial class TrafficGuardNativeStore
         GuardWfp.Check(GuardWfp.FwpmTransactionBegin0(engine, 1));
         try
         {
-            if (!VerifyRegistration()) return false;
+            if (!VerifyRegistration(engine, TrafficGuardCompiler.ProviderKey, TrafficGuardCompiler.SublayerKey,
+                TrafficGuardCompiler.ServiceName)) return false;
             using (var arena = new GuardNativeArena())
             {
                 var readback = new GuardNativeReadbackSet(plan.Filters.Select(f => arena.Filter(f, plan.Fingerprint)));
@@ -171,29 +172,29 @@ public sealed partial class TrafficGuardNativeStore
         }
         finally { GuardWfp.FwpmTransactionAbort0(engine); }
     }
-    private bool VerifyRegistration()
+    private static bool VerifyRegistration(IntPtr handle, Guid providerKey, Guid sublayerKey, string service, ushort weight = TrafficGuardCompiler.SublayerWeight)
     {
-        Guid key = TrafficGuardCompiler.ProviderKey; IntPtr pointer = IntPtr.Zero;
-        uint error = GuardWfp.FwpmProviderGetByKey0(engine, ref key, out pointer);
+        Guid key = providerKey; IntPtr pointer = IntPtr.Zero;
+        uint error = GuardWfp.FwpmProviderGetByKey0(handle, ref key, out pointer);
         try
         {
             if (error == 0x80320005) return false;
             GuardWfp.Check(error);
             if (pointer == IntPtr.Zero) return false;
             var provider = Marshal.PtrToStructure<GuardWfp.Provider>(pointer);
-            if (provider.Key != key || provider.Flags != 1 || Marshal.PtrToStringUni(provider.ServiceName) != TrafficGuardCompiler.ServiceName) return false;
+            if (provider.Key != key || provider.Flags != 1 || Marshal.PtrToStringUni(provider.ServiceName) != service) return false;
         }
         finally { if (pointer != IntPtr.Zero) GuardWfp.FwpmFreeMemory0(ref pointer); }
-        key = TrafficGuardCompiler.SublayerKey;
-        error = GuardWfp.FwpmSubLayerGetByKey0(engine, ref key, out pointer);
+        key = sublayerKey;
+        error = GuardWfp.FwpmSubLayerGetByKey0(handle, ref key, out pointer);
         try
         {
             if (error == 0x80320007) return false;
             GuardWfp.Check(error);
             if (pointer == IntPtr.Zero) return false;
             var sublayer = Marshal.PtrToStructure<GuardWfp.Sublayer>(pointer);
-            return sublayer.Key == key && sublayer.Flags == 1 && sublayer.Weight == TrafficGuardCompiler.SublayerWeight &&
-                sublayer.Provider != IntPtr.Zero && Marshal.PtrToStructure<Guid>(sublayer.Provider) == TrafficGuardCompiler.ProviderKey;
+            return sublayer.Key == key && sublayer.Flags == 1 && sublayer.Weight == weight &&
+                sublayer.Provider != IntPtr.Zero && Marshal.PtrToStructure<Guid>(sublayer.Provider) == providerKey;
         }
         finally { if (pointer != IntPtr.Zero) GuardWfp.FwpmFreeMemory0(ref pointer); }
     }

@@ -312,10 +312,11 @@ public sealed partial class MainWindow : Window
         if (startupRecoveryError != null) Dispatcher.BeginInvoke((Action)(() => Toast(startupRecoveryError, Warning)));
 		RoutedEventHandler value = async delegate
 		{
+            if (VpnOnlyAvailableInDesktop) await StartVpnOnlyUpdatesAsync();
             ScheduleRetiredProfileCleanup();
 			await UpdateSubscriptionsIfDueAsync(false);
 			SyncSubscriptionTimer();
-			if (RoutingOverlayService.IsZapretMode(state.Zapret?.Mode) && !zapret.IsRunning)
+			if (RoutingOverlayService.IsZapretMode(state.Zapret?.Mode) && !zapret.IsRunning && CanStartOrdinaryNetworkOnLoad())
 			{
 				try
 				{
@@ -344,7 +345,7 @@ public sealed partial class MainWindow : Window
 			if (core.Status != CoreStatus.Connected) { directExternalIp = await ExternalIpService.GetAsync(); if (currentPage == "home") RefreshCurrentPage(); }
 			if (!startupRecoveryFailed && !WindowsStartupLaunch && state.AutoConnect && HasConnectionSelection && state.PauseUntilUtc <= DateTime.UtcNow)
 			{
-				await ToggleConnectionAsync();
+				if (!await TryHandleVpnOnlyStartupAsync(startupCancellation.Token)) await ToggleConnectionAsync();
 			}
 			ShowReleaseNotesIfNeeded();
 		};
@@ -354,6 +355,7 @@ public sealed partial class MainWindow : Window
 		}
 		base.Closing += delegate
 		{
+            vpnOnlyTimer?.Stop();
             gamingSessionTimer?.Stop();
             gamingCancellation?.Cancel();
             GamingProbeService.StopAll();
@@ -1780,6 +1782,11 @@ public sealed partial class MainWindow : Window
 
 	private async Task UpdateApplicationAsync(Button button)
 	{
+        if (!VpnOnlyBeta.UsePublicUpdates)
+        {
+            Toast("Для закрытой беты используйте её установщик.", Muted);
+            return;
+        }
 		if (appUpdateInProgress) return;
 		if (snapshotMode) return;
 		appUpdateInProgress = true;
@@ -1847,7 +1854,7 @@ public sealed partial class MainWindow : Window
 
 	private async Task<bool> CheckApplicationUpdatesOnStartupAsync()
 	{
-		if (!ShouldCheckForApplicationUpdates(snapshotMode, closing, appUpdateInProgress)) return false;
+		if (!VpnOnlyBeta.UsePublicUpdates || !ShouldCheckForApplicationUpdates(snapshotMode, closing, appUpdateInProgress)) return false;
 		appUpdateInProgress = true;
 		bool installChosen = false;
 		Border checkingBanner = new Border { Background = new SolidColorBrush(Surface2), BorderBrush = new SolidColorBrush(BorderColor), BorderThickness = new Thickness(1), CornerRadius = Radius(10), Padding = new Thickness(18, 12, 18, 12), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 12, 0, 0), Child = T("Проверка наличия обновлений…", 13, TextColor) };
@@ -2133,6 +2140,7 @@ public sealed partial class MainWindow : Window
 		startupConnecting = true;
 		try {
 			for (int i = 0; i < 15 && !System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable(); i++) await Task.Delay(2000, token);
+            if (await TryHandleVpnOnlyStartupAsync(token)) return;
             if(MultiServerRoutingHistory.MissingRestoredProfile(state)){ShowNotification("Прежний сервер недоступен. Выберите сервер вручную перед автоподключением.");return;}
             if (state.Routing?.MultiServer is MultiServerSettings assignments) {
                 if (assignments.RequiresRebinding) { ShowNotification("Заново назначьте серверы для импортированных правил."); return; }
@@ -2884,6 +2892,13 @@ public sealed partial class MainWindow : Window
 		};
 		var routingTransfers = new WrapPanel { Orientation = Orientation.Horizontal };
         routingTransfers.Children.Add(SettingsImportButton("routing"));
+        if (VpnOnlyAvailableInDesktop)
+        {
+            var appsOnly = SmallButton("Только через VPN");
+            appsOnly.Name = "VpnOnlyApplications";
+            appsOnly.Click += delegate { ShowVpnOnlyApplications(); };
+            routingTransfers.Children.Add(appsOnly);
+        }
         routingTransfers.Children.Add(SettingsExportButton());
         var assignments=SmallButton("Серверы для приложений и сайтов");assignments.Name="EditMultiServerRouting";
         assignments.IsEnabled=CanEditServerAssignments();
@@ -4806,6 +4821,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ToggleConnectionAsync()
 	{
+        if (VpnOnlyAvailableInDesktop && await ToggleVpnOnlyFromHomeAsync()) return;
         if (collectionEditorBusy) { Toast("Закройте редактор коллекции перед подключением.", Warning); return; }
         if (configuredFallbackBusy)
         {

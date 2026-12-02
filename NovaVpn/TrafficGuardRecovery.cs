@@ -96,21 +96,64 @@ public sealed class GuardFileRecoveryJournal : IGuardRecoveryJournal, IDisposabl
     public void Write(GuardRecoveryRecord record)
     {
         if (lease == null) throw new ObjectDisposedException(nameof(GuardFileRecoveryJournal));
-        Validate(record); CheckFile(path);
-        if (machine && File.Exists(path)) GuardMachineJournalSecurity.Validate(path, false);
-        string pending = Path.Combine(Path.GetDirectoryName(path), "guard-pending-" + Guid.NewGuid().ToString("N"));
+        Validate(record);
+        WriteAtomically(path, "guard-pending-", Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(record)));
+    }
+
+    internal VpnOnlyIntent ReadVpnOnly()
+    {
+        string directory = Path.GetDirectoryName(path);
+        DemandMachineLease(directory);
+        string file = Path.Combine(directory, "vpn-only-intent.bin");
+        CheckFile(file);
+        if (!File.Exists(file)) return null;
+        GuardMachineJournalSecurity.Validate(file, false);
+        using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (stream.Length < 1 || stream.Length > VpnOnlyIntent.MaxBytes)
+                throw new InvalidDataException("Invalid application protection intent size.");
+            using (var reader = new BinaryReader(stream)) return VpnOnlyIntent.Decode(reader.ReadBytes((int)stream.Length));
+        }
+    }
+
+    internal void WriteVpnOnly(VpnOnlyIntent intent)
+    {
+        string directory = Path.GetDirectoryName(path);
+        DemandMachineLease(directory);
+        WriteAtomically(Path.Combine(directory, "vpn-only-intent.bin"), "vpn-only-pending-", intent.Encode());
+    }
+
+    internal void ClearVpnOnlyAfterRecovery()
+    {
+        string directory = Path.GetDirectoryName(path);
+        DemandMachineLease(directory);
+        string file = Path.Combine(directory, "vpn-only-intent.bin");
+        CheckFile(file);
+        if (!File.Exists(file)) return;
+        GuardMachineJournalSecurity.Validate(file, false);
+        File.Delete(file);
+    }
+
+    private void WriteAtomically(string destination, string pendingPrefix, byte[] bytes)
+    {
+        CheckFile(destination);
+        if (machine && File.Exists(destination)) GuardMachineJournalSecurity.Validate(destination, false);
+        string pending = Path.Combine(Path.GetDirectoryName(destination), pendingPrefix + Guid.NewGuid().ToString("N"));
         try
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(record));
-            using (var stream = machine ? GuardMachineJournalSecurity.Open(pending, FileMode.CreateNew, FileShare.None, FileOptions.WriteThrough) : new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            { stream.Write(bytes, 0, bytes.Length); stream.Flush(true); }
-            // Same-volume atomic replacement. Never fall back to deleting the old
-            // record first; if replacement fails the old intent remains valid.
-            if (File.Exists(path)) File.Replace(pending, path, null);
-            else File.Move(pending, path);
+            using (var stream = machine
+                ? GuardMachineJournalSecurity.Open(pending, FileMode.CreateNew, FileShare.None, FileOptions.WriteThrough)
+                : new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+            if (File.Exists(destination)) File.Replace(pending, destination, null);
+            else File.Move(pending, destination);
         }
         finally { if (File.Exists(pending)) File.Delete(pending); }
     }
+
     public void Dispose() { var old = lease; lease = null; old?.Dispose(); }
 }
 

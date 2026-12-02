@@ -120,6 +120,62 @@ internal static class InstallerGuardSafety
         if (probe.ServiceRegistered() || probe.TrustedMachineStatePresent())
             throw new InvalidOperationException("Обнаружены компоненты системной защиты NOVA. Этот установщик не изменяет их: требуется обслуживание с поддержкой Guard. Файлы и регистрация сохранены.");
     }
+#if NOVA_VPN_ONLY_BETA
+    private static readonly SecurityIdentifier SystemSid = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier AdminSid = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+    private static readonly SecurityIdentifier UsersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+
+    internal static bool PrepareVpnOnlyBetaRoot(string target)
+    {
+        target = InstallerFileSafety.ValidateRoot(target);
+        if (!String.Equals(target, InstallerFileSafety.DefaultRoot, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Для защиты приложений требуется стандартная папка NOVA VPN в Program Files.");
+        using (var identity = WindowsIdentity.GetCurrent())
+            if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                throw new UnauthorizedAccessException("Для обслуживания службы NOVA нужны права администратора.");
+
+        if (!Directory.Exists(target))
+        {
+            var security = new DirectorySecurity();
+            security.SetOwner(AdminSid);
+            security.SetAccessRuleProtection(true, false);
+            var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+            security.AddAccessRule(new FileSystemAccessRule(AdminSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+            security.AddAccessRule(new FileSystemAccessRule(UsersSid, FileSystemRights.ReadAndExecute, inheritance, PropagationFlags.None, AccessControlType.Allow));
+            Directory.CreateDirectory(target, security);
+        }
+        bool registered = new WindowsGuardProbe().ServiceRegistered();
+        if (!registered)
+        {
+            ValidateVpnOnlyBetaPath(target, false, true);
+            var security = Directory.GetAccessControl(target);
+            if (!security.AreAccessRulesProtected)
+            {
+                security.SetAccessRuleProtection(true, true);
+                Directory.SetAccessControl(target, security);
+            }
+        }
+        ValidateVpnOnlyBetaPath(target, true);
+        return registered;
+    }
+
+    internal static void ValidateVpnOnlyBetaPath(string path, bool root, bool directory = false)
+    {
+        FileSystemSecurity security = root || directory ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
+        var owner = security.GetOwner(typeof(SecurityIdentifier));
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+            !owner.Equals(SystemSid) && !owner.Equals(AdminSid) || root && !security.AreAccessRulesProtected)
+            throw new UnauthorizedAccessException("Компонент службы NOVA находится в недоверенной папке.");
+        var write = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+                    FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+            if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & write) != 0 &&
+                !rule.IdentityReference.Equals(SystemSid) && !rule.IdentityReference.Equals(AdminSid))
+                throw new UnauthorizedAccessException("Обычные пользователи не должны изменять компоненты службы NOVA.");
+    }
+#endif
+
     private sealed class WindowsGuardProbe : IInstallerGuardProbe
     {
         public bool ServiceRegistered()

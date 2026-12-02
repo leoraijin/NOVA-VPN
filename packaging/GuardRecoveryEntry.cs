@@ -12,6 +12,10 @@ internal static class GuardRecoveryEntry
 {
     public static int Main(string[] args)
     {
+#if NOVA_VPN_ONLY_BETA
+        if (args.Length == 1 && args[0] == "--clear-vpn-only-for-uninstall")
+            return ClearVpnOnlyForUninstall();
+#endif
         if (args.Length != 1 || args[0] != "--unlock-nova-guard")
         {
             Console.Error.WriteLine("NOVA Guard Recovery --unlock-nova-guard");
@@ -37,6 +41,8 @@ internal static class GuardRecoveryEntry
                 catch (Exception error) when (error is FormatException || error is IOException || error is UnauthorizedAccessException) { }
                 if (owner == null) { using (var identity = WindowsIdentity.GetCurrent()) owner = identity.User.Value; }
                 controller.Disable(owner);
+                store.RemoveVpnOnlyFilters();
+                journal.ClearVpnOnlyAfterRecovery();
                 if (controller.Status != GuardRecoveryStatus.Disabled || store.Snapshot().FilterCount != 0) throw new InvalidDataException("Removal was not verified.");
             }
             Console.WriteLine("NOVA guard filters removed; disabled intent saved. Other firewall providers were not reset.");
@@ -45,6 +51,44 @@ internal static class GuardRecoveryEntry
         catch (UnauthorizedAccessException) { Console.Error.WriteLine("Run the protected installed NOVA recovery utility as administrator."); return 5; }
         catch (Exception error) { Console.Error.WriteLine("NOVA recovery did not complete: " + error.GetType().Name + ". Protection state must be checked."); return 1; }
     }
+#if NOVA_VPN_ONLY_BETA
+    private static int ClearVpnOnlyForUninstall()
+    {
+        try
+        {
+            TrafficGuardServiceIdentity.DemandRecoveryProcess();
+            using (var readOnly = TrafficGuardNativeStore.OpenReadOnly())
+                if (readOnly.Snapshot().FilterCount != 0)
+                    throw new InvalidOperationException("Preserve active whole-machine protection.");
+
+            // The installer stopped the verified service first. The recovery path
+            // independently checks SCM state and takes the exclusive journal lease.
+            string directory = TrafficGuardServiceIdentity.PrepareRecoveryJournalDirectory();
+            using (var journal = OpenJournal(directory))
+            using (var store = TrafficGuardNativeStore.OpenForRecovery())
+            {
+                var legacy = journal.Read();
+                if (legacy != null && legacy.Phase != GuardRecoveryPhase.Disabled || store.Snapshot().FilterCount != 0)
+                    throw new InvalidOperationException("Preserve whole-machine protection state.");
+                var intent = journal.ReadVpnOnly();
+                var owner = TrafficGuardServiceIdentity.ReadOwnerPolicyForRecovery(directory);
+                if (intent != null && (owner == null || !intent.BelongsTo(owner)))
+                    throw new InvalidDataException("Per-app protection belongs to a different installation.");
+                store.RemoveVpnOnlyFilters();
+                journal.ClearVpnOnlyAfterRecovery();
+                if (store.HasVpnOnlyFilters() || journal.ReadVpnOnly() != null)
+                    throw new InvalidDataException("Per-app removal could not be verified.");
+            }
+            return 0;
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("Per-app protection removal was not confirmed: " + error.GetType().Name);
+            return 1;
+        }
+    }
+#endif
+
     private static GuardFileRecoveryJournal OpenJournal(string directory)
     {
         var elapsed = Stopwatch.StartNew();

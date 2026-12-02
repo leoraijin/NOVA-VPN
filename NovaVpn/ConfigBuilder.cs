@@ -176,7 +176,7 @@ public static class ConfigBuilder
         return GamingRouting.Apply(prepared, routing.Gaming);
 	}
 
-	private static Dictionary<string, object> BuildDnsServer(RoutingSettings routing)
+	internal static Dictionary<string, object> BuildDnsServer(RoutingSettings routing)
 	{
 		string provider = routing.DnsProvider ?? "Cloudflare";
 		string server = "1.1.1.1";

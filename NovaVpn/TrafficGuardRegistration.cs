@@ -80,7 +80,8 @@ internal static class GuardRegistrationCoordinator
     }
 }
 
-// No StartService/DeleteService or firewall writer here. Creation starts DISABLED,
+// Creation starts DISABLED. Registration and beta servicing use the same
+// protected SCM identity checks. This utility does not write firewall rules.
 // receives a protected service ACL, is read back, then becomes AUTO_START. Existing
 // AUTO_START services are verified without disabling, rewriting or taking them over.
 internal sealed class WindowsGuardRegistration : IGuardRegistrationPlatform
@@ -131,7 +132,7 @@ internal sealed class WindowsGuardRegistration : IGuardRegistrationPlatform
         var intent = journal.Read();
         if (intent != null && intent.Phase != GuardRecoveryPhase.Disabled) throw new InvalidOperationException("Preserve existing guard intent; use guarded servicing or explicit administrative recovery first.");
         using (var store = TrafficGuardNativeStore.OpenReadOnly())
-            if (store.Snapshot().FilterCount != 0) throw new InvalidOperationException("Existing NOVA filters require administrative recovery before a new registration.");
+            if (store.Snapshot().FilterCount != 0 || store.HasVpnOnlyFilters()) throw new InvalidOperationException("Existing NOVA filters require administrative recovery before a new registration.");
     }
     public GuardOwnerPolicy ReadOwner()
     {
@@ -308,6 +309,136 @@ internal sealed class WindowsGuardRegistration : IGuardRegistrationPlatform
         }
         finally { CloseServiceHandle(manager); }
     }
+#if NOVA_VPN_ONLY_BETA
+    internal void SetRegisteredServiceRunning(bool running)
+    {
+        ValidatePayload();
+        if (ReadOwner() == null) throw new InvalidDataException("A verified installed owner is required.");
+        IntPtr manager = Manager(1);
+        try
+        {
+            const uint queryConfiguration = 0x0001, queryState = 0x0004, start = 0x0010, stop = 0x0020, readControl = 0x20000;
+            IntPtr service = OpenService(manager, TrafficGuardCompiler.ServiceName,
+                queryConfiguration | queryState | readControl | (running ? start : stop));
+            if (service == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                // Check the open SCM object before issuing a command on this same handle.
+                Read(service).Validate();
+                ChangeRunningState(service, running);
+                Read(service).Validate();
+            }
+            finally { CloseServiceHandle(service); }
+        }
+        finally { CloseServiceHandle(manager); }
+    }
+
+    internal void RemoveStoppedVpnOnlyService()
+    {
+        ValidatePayload();
+        using (AcquireJournalLease())
+        {
+            RequireDisabledState();
+            var intent = journal.ReadVpnOnly();
+            if (intent != null && intent.Phase != VpnOnlyPhase.Disabled)
+                throw new InvalidOperationException("Disable per-app protection before unregistering the service.");
+            const uint delete = 0x00010000, readControl = 0x00020000, queryConfiguration = 1, queryState = 4;
+            IntPtr manager = Manager(1);
+            try
+            {
+                IntPtr service = OpenService(manager, TrafficGuardCompiler.ServiceName, delete | readControl | queryConfiguration | queryState);
+                if (service != IntPtr.Zero)
+                {
+                    try
+                    {
+                        Read(service).Validate();
+                        if (ReadOwner() == null || ReadRunState(service) != 1)
+                            throw new InvalidOperationException("The verified NOVA service must be stopped before uninstall.");
+                        if (!DeleteService(service)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                    }
+                    finally { CloseServiceHandle(service); }
+                }
+                else
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == 1060) return;
+                    if (error != 1072) throw new Win32Exception(error);
+                }
+                DemandUnregistered(manager);
+            }
+            finally { CloseServiceHandle(manager); }
+        }
+    }
+
+    private static void DemandUnregistered(IntPtr manager)
+    {
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            IntPtr query = OpenService(manager, TrafficGuardCompiler.ServiceName, 4);
+            if (query != IntPtr.Zero)
+            {
+                CloseServiceHandle(query);
+                throw new InvalidOperationException("SCM still exposes a registered NOVA service.");
+            }
+            int error = Marshal.GetLastWin32Error();
+            if (error == 1060) return;
+            if (error != 1072) throw new Win32Exception(error);
+            System.Threading.Thread.Sleep(125);
+        } while (elapsed.Elapsed < TimeSpan.FromSeconds(15));
+        throw new TimeoutException("SCM is still releasing the stopped NOVA service.");
+    }
+
+    private static void ChangeRunningState(IntPtr service, bool running)
+    {
+        const uint stopped = 1, startPending = 2, stopPending = 3, active = 4;
+        uint desired = running ? active : stopped;
+        var elapsed = System.Diagnostics.Stopwatch.StartNew();
+        bool requested = false;
+        while (elapsed.Elapsed < TimeSpan.FromSeconds(45))
+        {
+            uint state = ReadRunState(service);
+            if (state == desired) return;
+            if (state != startPending && state != stopPending)
+            {
+                if (requested || state != (running ? stopped : active))
+                    throw new InvalidOperationException("The NOVA service did not reach the requested state.");
+                bool success = running ? StartService(service, 0, IntPtr.Zero) : ControlService(service, 1, out _);
+                if (!success)
+                {
+                    int error = Marshal.GetLastWin32Error();
+                    // The service may already have changed state through SCM.
+                    if (error != (running ? 1056 : 1062)) throw new Win32Exception(error);
+                }
+                requested = true;
+            }
+            System.Threading.Thread.Sleep(125);
+        }
+        throw new TimeoutException("SCM did not confirm the requested NOVA service state.");
+    }
+
+    private static uint ReadRunState(IntPtr service)
+    {
+        if (!QueryServiceStatus(service, out var status)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        return status.State;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RuntimeStatus
+    {
+        public uint Type, State, Accepted, Exit, SpecificExit, Checkpoint, WaitHint;
+    }
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool QueryServiceStatus(IntPtr service, out RuntimeStatus status);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool ControlService(IntPtr service, uint control, out RuntimeStatus status);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool StartService(IntPtr service, uint argumentCount, IntPtr arguments);
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool DeleteService(IntPtr service);
+#endif
+
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenSCManager(string machine, string database, uint access);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr OpenService(IntPtr manager, string name, uint access);
     [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern IntPtr CreateService(IntPtr manager, string name, string display, uint access, uint type, uint start, uint error, string binary, string group, IntPtr tag, string dependencies, string account, string password);

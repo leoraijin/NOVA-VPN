@@ -11,7 +11,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace NovaVpn;
 
-public enum GuardControlCommand : byte { Status = 1, Enable = 2, Disable = 3, AttachTunnel = 4 }
+public enum GuardControlCommand : byte { Status = 1, Enable = 2, Disable = 3, AttachTunnel = 4, VpnOnly = 5 }
 public enum GuardControlResult : byte { Success = 0, Denied = 1, Invalid = 2, NotReady = 3, Failed = 4 }
 
 public sealed class GuardControlFrame
@@ -34,7 +34,7 @@ public sealed class GuardControlFrame
     public static GuardControlFrame Decode(byte[] encoded, bool response)
     {
         if (encoded == null || encoded.Length < 18 || encoded.Length > 65536 || encoded[0] != 1) throw new FormatException("Invalid control protocol version or frame size.");
-        if (response ? encoded[1] > 4 : encoded[1] < 1 || encoded[1] > 4) throw new FormatException("Unknown control frame kind.");
+        if (response ? encoded[1] > 4 : encoded[1] < 1 || encoded[1] > (byte)GuardControlCommand.VpnOnly) throw new FormatException("Unknown control frame kind.");
         byte[] id = new byte[16], body = new byte[encoded.Length - 18]; Buffer.BlockCopy(encoded, 2, id, 0, 16); Buffer.BlockCopy(encoded, 18, body, 0, body.Length);
         return new GuardControlFrame(encoded[1], new Guid(id), body);
     }
@@ -94,8 +94,8 @@ internal sealed class GuardControlPipe : IDisposable
             throw new UnauthorizedAccessException("Untrusted traffic guard pipe owner or process.");
         TrafficGuardServiceIdentity.ValidateServerProcess(processId);
     }
-    internal static Task<GuardControlFrame> ExchangeForServiceAsync(GuardControlFrame request, CancellationToken token)
-        => ExchangeAsync(Name, request, ValidateServiceServer, 10000, token);
+    internal static Task<GuardControlFrame> ExchangeForServiceAsync(GuardControlFrame request, CancellationToken token, int timeoutMilliseconds = 10000)
+        => ExchangeAsync(Name, request, ValidateServiceServer, timeoutMilliseconds, token);
     [StructLayout(LayoutKind.Sequential)] private struct SecurityAttributes { public int Length; public IntPtr Descriptor; public int Inherit; }
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern SafePipeHandle CreateNamedPipe(string name, uint access, uint mode, uint maximum, uint output, uint input, uint timeout, ref SecurityAttributes security);
     [DllImport("kernel32.dll", SetLastError = true)] private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
@@ -154,35 +154,52 @@ internal sealed class GuardControlPipe : IDisposable
             catch (IOException) when (token.IsCancellationRequested) { break; }
             try
             {
-                using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+                GuardControlFrame request, response = null;
+                GuardControlPeer peer = null;
+                using (var readDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
                 {
-                    deadline.CancelAfter(timeout);
-                    using (deadline.Token.Register(() => { try { CancelIoEx(server.SafePipeHandle, IntPtr.Zero); } catch (ObjectDisposedException) { } }))
+                    readDeadline.CancelAfter(timeout);
+                    using (readDeadline.Token.Register(() => { try { CancelIoEx(server.SafePipeHandle, IntPtr.Zero); } catch (ObjectDisposedException) { } }))
                     {
-                        var request = await GuardControlFrame.ReadAsync(server, false, deadline.Token).ConfigureAwait(false);
-                        GuardControlFrame response;
-                        try
-                        {
-                            var peer = Peer(); deadline.Token.ThrowIfCancellationRequested();
-                            // Trusted synchronous dispatcher only. Native policy
-                            // transactions have their own timeout and must finish
-                            // before another request is accepted; IO deadlines do
-                            // not abort a partially committed firewall operation.
-                            response = handler(request, peer);
-                            if (response == null || response.RequestId != request.RequestId || response.Kind > 4) throw new InvalidDataException("Invalid handler response.");
-                        }
+                        request = await GuardControlFrame.ReadAsync(server, false, readDeadline.Token).ConfigureAwait(false);
+                        try { peer = Peer(); }
                         catch (UnauthorizedAccessException) { response = new GuardControlFrame((byte)GuardControlResult.Denied, request.RequestId, new byte[0]); }
                         catch (Exception) { response = new GuardControlFrame((byte)GuardControlResult.Failed, request.RequestId, new byte[0]); }
-                        await GuardControlFrame.WriteAsync(server, response, deadline.Token).ConfigureAwait(false);
+                        readDeadline.Token.ThrowIfCancellationRequested();
+                    }
+                }
+
+                // Authentication and framing have bounded I/O deadlines. A
+                // native firewall transaction completes before the reply's own
+                // deadline begins and before another client is accepted.
+                token.ThrowIfCancellationRequested();
+                if (response == null)
+                {
+                    try
+                    {
+                        response = handler(request, peer);
+                        if (response == null || response.RequestId != request.RequestId || response.Kind > 4)
+                            throw new InvalidDataException("Invalid handler response.");
+                    }
+                    catch (UnauthorizedAccessException) { response = new GuardControlFrame((byte)GuardControlResult.Denied, request.RequestId, new byte[0]); }
+                    catch (Exception) { response = new GuardControlFrame((byte)GuardControlResult.Failed, request.RequestId, new byte[0]); }
+                }
+
+                using (var replyDeadline = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    replyDeadline.CancelAfter(timeout);
+                    using (replyDeadline.Token.Register(() => { try { CancelIoEx(server.SafePipeHandle, IntPtr.Zero); } catch (ObjectDisposedException) { } }))
+                    {
+                        await GuardControlFrame.WriteAsync(server, response, replyDeadline.Token).ConfigureAwait(false);
                         // DisconnectNamedPipe discards unread buffered bytes.
-                        // An async bounded ACK proves the client consumed the
-                        // response, without a blocking FlushFileBuffers call.
+                        // A bounded ACK proves the client consumed the response.
                         byte[] ack = new byte[1];
-                        if (await server.ReadAsync(ack, 0, 1, deadline.Token).ConfigureAwait(false) != 1 || ack[0] != 0xA5)
+                        if (await server.ReadAsync(ack, 0, 1, replyDeadline.Token).ConfigureAwait(false) != 1 || ack[0] != 0xA5)
                             throw new FormatException("Missing control response acknowledgement.");
                     }
                 }
             }
+
             catch (Exception error) when (error is IOException || error is FormatException || error is OperationCanceledException || error is Win32Exception) { }
             finally { server.Disconnect(); }
             // Keep the FIRST_PIPE_INSTANCE handle open across requests, avoiding

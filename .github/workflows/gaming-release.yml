@@ -206,7 +206,7 @@ jobs:
         shell: pwsh
         run: |
           $version = ([Version](Get-Item -LiteralPath 'bin/Release/NOVA VPN.exe').VersionInfo.FileVersion).ToString(3)
-          ./packaging/Make-Installer.ps1 -AppOutput 'bin/Release/NOVA VPN.exe' -RecoveredPayloadDirectory (Resolve-Path work/payload).Path -OutputDirectory (Join-Path $PWD outputs)
+          ./packaging/Make-Installer.ps1 -VpnOnlyBeta -AppOutput 'bin/Release/NOVA VPN.exe' -RecoveredPayloadDirectory (Resolve-Path work/payload).Path -OutputDirectory (Join-Path $PWD outputs)
           Copy-Item "outputs/NOVA VPN Setup $version.exe" "outputs/NOVA.VPN.Setup.$version.exe"
           powershell -NoProfile -File tests/InstallerPayloadTests.ps1 -InstallerPath "outputs/NOVA.VPN.Setup.$version.exe" -AppPath 'bin/Release/NOVA VPN.exe'
           if ($LASTEXITCODE -ne 0) { throw 'Installer validation failed' }

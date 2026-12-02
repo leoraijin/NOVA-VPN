@@ -16,6 +16,7 @@ public sealed class TrafficGuardServiceRuntime : IDisposable
     private readonly TrafficGuardNativeStore store;
     private readonly GuardRecoveryController controller;
     private readonly GuardControlPipe pipe;
+    private readonly VpnOnlyProtection vpnOnly;
     private readonly CancellationTokenSource pipeCancellation;
     private readonly Task pipeLoop;
     private int disposed;
@@ -44,7 +45,22 @@ public sealed class TrafficGuardServiceRuntime : IDisposable
             // A request cannot override this gate. Incomplete independent guard
             // must not be armed through an otherwise functional IPC transport.
             var dispatcher = new GuardCommandDispatcher(owner, controller, core => Path.Combine(TrafficGuardServiceIdentity.InstallRoot, "core", core == GuardCoreKind.SingBox ? "sing-box.exe" : "reality-client.exe"), false);
-            pipe = GuardControlPipe.OpenForService(owner.OwnerSid, dispatcher.Execute);
+            var appCommands = new VpnOnlyControlDispatcher(owner, VpnOnlyBeta.Available
+                ? (vpnOnly = new VpnOnlyProtection(owner, journal,
+                    () => controller.RefreshStatus() == GuardRecoveryStatus.Disabled, token))
+                : null);
+            try
+            {
+                pipe = GuardControlPipe.OpenForService(owner.OwnerSid, (request, peer) =>
+                    request.Kind == (byte)GuardControlCommand.VpnOnly
+                        ? appCommands.Execute(request, peer)
+                        : dispatcher.Execute(request, peer));
+            }
+            catch
+            {
+                vpnOnly?.Dispose();
+                throw;
+            }
             pipeCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
             pipeLoop = pipe.RunAsync(pipeCancellation.Token);
             connectionMonitor = MonitorConnectionsAsync(pipeCancellation.Token);
@@ -309,7 +325,11 @@ public sealed class TrafficGuardServiceRuntime : IDisposable
                 try { MeasureCleanup("control-resources", () => { pipe?.Dispose(); pipeCancellation?.Dispose(); }); }
                 finally
                 {
-                    try { MeasureCleanup("native-store", store.Dispose); }
+                    try
+                    {
+                        try { vpnOnly?.Dispose(); }
+                        finally { MeasureCleanup("native-store", store.Dispose); }
+                    }
                     finally { MeasureCleanup("journal", journal.Dispose); }
                 }
             }

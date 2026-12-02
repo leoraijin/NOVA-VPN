@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <Configuration Condition=" '$(Configuration)' == '' ">Debug</Configuration>
@@ -27,7 +27,7 @@
     <DebugType>pdbonly</DebugType>
     <Optimize>true</Optimize>
     <OutputPath>bin\Release\</OutputPath>
-    <DefineConstants>TRACE</DefineConstants>
+    <DefineConstants>TRACE;NOVA_VPN_ONLY_BETA</DefineConstants>
     <WarningLevel>4</WarningLevel>
   </PropertyGroup>
   <ItemGroup>
@@ -127,6 +127,13 @@
     <Compile Include="NovaVpn\CoreBenchmarkRunner.cs" />
     <Compile Include="NovaVpn\CoreBenchmarkWindow.cs" />
     <Compile Include="NovaVpn\TrafficGuardPolicy.cs" />
+    <Compile Include="NovaVpn\VpnOnlyAppPolicy.cs" />
+    <Compile Include="NovaVpn\VpnOnlyWfp.cs" />
+    <Compile Include="NovaVpn\VpnOnlyIntent.cs" />
+    <Compile Include="NovaVpn\VpnOnlyTunnelSession.cs" />
+    <Compile Include="NovaVpn\VpnOnlyProtection.cs" />
+    <Compile Include="NovaVpn\MainWindow.VpnOnly.cs" />
+    <Compile Include="NovaVpn\VpnOnlyControl.cs" />
     <Compile Include="NovaVpn\TrafficGuardNative.cs" />
     <Compile Include="NovaVpn\TrafficGuardServiceIdentity.cs" />
     <Compile Include="NovaVpn\TrafficGuardRecovery.cs" />
@@ -284,16 +291,16 @@
     <Csc Sources="packaging\TrafficGuardServiceEntry.cs" References="@(ReferencePath);$(TargetPath)" OutputAssembly="$(TargetDir)NOVA Traffic Guard.exe" TargetType="Exe" LangVersion="latest" ToolPath="$(CscToolPath)" />
   </Target>
   <ItemGroup>
-    <GuardRecoverySource Include="NovaVpn\TrafficGuardPolicy.cs;NovaVpn\TrafficGuardNative.cs;NovaVpn\TrafficGuardReadback.cs;NovaVpn\TrafficGuardRecovery.cs;NovaVpn\TrafficGuardMachineJournalSecurity.cs;NovaVpn\TrafficGuardServiceIdentity.cs;NovaVpn\TrafficGuardOwnerPolicy.cs;NovaVpn\PrivateRuntimeFiles.cs;packaging\GuardRecoveryEntry.cs" />
+    <GuardRecoverySource Include="NovaVpn\TrafficGuardPolicy.cs;NovaVpn\TrafficGuardNative.cs;NovaVpn\VpnOnlyAppPolicy.cs;NovaVpn\VpnOnlyWfp.cs;NovaVpn\VpnOnlyIntent.cs;NovaVpn\TrafficGuardReadback.cs;NovaVpn\TrafficGuardRecovery.cs;NovaVpn\TrafficGuardMachineJournalSecurity.cs;NovaVpn\TrafficGuardServiceIdentity.cs;NovaVpn\TrafficGuardOwnerPolicy.cs;NovaVpn\PrivateRuntimeFiles.cs;packaging\GuardRecoveryEntry.cs" />
   </ItemGroup>
   <Target Name="BuildGuardRecovery" AfterTargets="Build">
-    <Csc Sources="@(GuardRecoverySource)" References="@(ReferencePath)" OutputAssembly="$(TargetDir)NOVA Guard Recovery.exe" Win32Manifest="$(ApplicationManifest)" TargetType="Exe" LangVersion="latest" ToolPath="$(CscToolPath)" />
+    <Csc Sources="@(GuardRecoverySource)" DefineConstants="$(DefineConstants)" References="@(ReferencePath)" OutputAssembly="$(TargetDir)NOVA Guard Recovery.exe" Win32Manifest="$(ApplicationManifest)" TargetType="Exe" LangVersion="latest" ToolPath="$(CscToolPath)" />
   </Target>
   <ItemGroup>
-    <GuardSetupSource Include="NovaVpn\TrafficGuardPolicy.cs;NovaVpn\TrafficGuardNative.cs;NovaVpn\TrafficGuardReadback.cs;NovaVpn\TrafficGuardRecovery.cs;NovaVpn\TrafficGuardMachineJournalSecurity.cs;NovaVpn\TrafficGuardServiceIdentity.cs;NovaVpn\TrafficGuardOwnerPolicy.cs;NovaVpn\PrivateRuntimeFiles.cs;NovaVpn\TrafficGuardRegistration.cs;packaging\GuardSetupEntry.cs" />
+    <GuardSetupSource Include="NovaVpn\TrafficGuardPolicy.cs;NovaVpn\TrafficGuardNative.cs;NovaVpn\VpnOnlyAppPolicy.cs;NovaVpn\VpnOnlyWfp.cs;NovaVpn\VpnOnlyIntent.cs;NovaVpn\TrafficGuardReadback.cs;NovaVpn\TrafficGuardRecovery.cs;NovaVpn\TrafficGuardMachineJournalSecurity.cs;NovaVpn\TrafficGuardServiceIdentity.cs;NovaVpn\TrafficGuardOwnerPolicy.cs;NovaVpn\PrivateRuntimeFiles.cs;NovaVpn\TrafficGuardRegistration.cs;packaging\GuardSetupEntry.cs" />
   </ItemGroup>
   <Target Name="BuildGuardSetup" AfterTargets="Build">
-    <Csc Sources="@(GuardSetupSource)" References="@(ReferencePath)" OutputAssembly="$(TargetDir)NOVA Guard Setup.exe" Win32Manifest="$(ApplicationManifest)" TargetType="Exe" LangVersion="latest" ToolPath="$(CscToolPath)" />
+    <Csc Sources="@(GuardSetupSource)" DefineConstants="$(DefineConstants)" References="@(ReferencePath)" OutputAssembly="$(TargetDir)NOVA Guard Setup.exe" Win32Manifest="$(ApplicationManifest)" TargetType="Exe" LangVersion="latest" ToolPath="$(CscToolPath)" />
   </Target>
 <ItemGroup><Reference Include="zxing"><HintPath>libs\zxing.dll</HintPath><Private>True</Private></Reference></ItemGroup>
 </Project>

@@ -82,7 +82,7 @@ public sealed class TrafficGuardPolicy
 }
 
 public enum GuardLayer { ConnectV4, ConnectV6, AcceptV4, AcceptV6, BootOutboundV4, BootOutboundV6, ForwardV4, ForwardV6, BootForwardV4, BootForwardV6 }
-public enum GuardField { Loopback, Application, RemoteAddress, RemotePort, Protocol, LocalInterface, OwnerUser }
+public enum GuardField { Loopback, Application, RemoteAddress, RemotePort, Protocol, LocalInterface, OwnerUser, NextHopInterface, ArrivalInterface }
 
 public sealed class GuardCondition
 {
@@ -93,7 +93,7 @@ public sealed class GuardCondition
 
 public sealed class GuardFilter
 {
-    public Guid Key { get; }
+    public Guid Key { get; private set; }
     public string Role { get; }
     public GuardLayer Layer { get; }
     public bool Permit { get; }
@@ -102,7 +102,11 @@ public sealed class GuardFilter
     public ReadOnlyCollection<GuardCondition> Conditions { get; }
     internal GuardFilter(string role, GuardLayer layer, bool permit, uint flags, ulong weight, params GuardCondition[] conditions)
     { Key = Guid.NewGuid(); Role = role; Layer = layer; Permit = permit; Flags = flags; Weight = weight; Conditions = Array.AsReadOnly(conditions); }
+
+    internal static GuardFilter WithKey(Guid key, string role, GuardLayer layer, bool permit, uint flags, ulong weight,
+        params GuardCondition[] conditions) => new GuardFilter(role, layer, permit, flags, weight, conditions) { Key = key };
 }
+
 
 public sealed class TrafficGuardPlan
 {

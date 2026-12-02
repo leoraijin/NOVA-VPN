@@ -108,6 +108,77 @@ internal sealed class GuardServiceConnection
         var primary = new GuardControlEndpoint { Core = GuardCoreKind.SingBox, Address = Address, Port = Port, Network = Network };
         return snapshot.Protocol == "shadowsocks" ? new[] { primary, new GuardControlEndpoint { Core = GuardCoreKind.SingBox, Address = Address, Port = Port, Network = "udp" } } : new[] { primary };
     }
+    // A separate configuration for per-app protection. The unattested staging
+    // TUN continues to use RenderBoundTunnel and has no default routes.
+    internal string RenderVpnOnlyTunnel(int port, string user, string password, Guid session,
+        string upstreamInterface, RoutingSettings settings, bool includeTunnel = true)
+    {
+        if (string.IsNullOrWhiteSpace(upstreamInterface) || upstreamInterface.Length > 256 ||
+            upstreamInterface.Any(char.IsControl))
+            throw new ArgumentException("Требуется сетевой интерфейс VPN-сервера.", nameof(upstreamInterface));
+        if (settings == null || !string.Equals(settings.DnsMode, "Secure", StringComparison.OrdinalIgnoreCase))
+            throw new NotSupportedException("Для режима «Только через VPN» выберите защищённый DNS.");
+
+        string provider = settings.DnsProvider;
+        Dictionary<string, object> resolver;
+        if (string.Equals(provider, "Custom", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!Uri.TryCreate(settings.CustomDnsEndpoint, UriKind.Absolute, out var url) ||
+                url.Scheme != Uri.UriSchemeHttps || !IPAddress.TryParse(url.DnsSafeHost, out var address) ||
+                address.IsIPv6LinkLocal || address.AddressFamily == AddressFamily.InterNetworkV6 && address.ScopeId != 0 ||
+                url.UserInfo.Length != 0 || url.Fragment.Length != 0 || url.AbsoluteUri.Length > 1024)
+                throw new NotSupportedException("Укажите свой DNS-over-HTTPS с IP-адресом или выберите готовый защищённый DNS.");
+            resolver = ConfigBuilder.BuildDnsServer(settings);
+            resolver["server"] = address.ToString();
+            resolver["server_port"] = url.Port;
+            resolver["tls"] = new Dictionary<string, object> { ["enabled"] = true, ["server_name"] = address.ToString() };
+        }
+        else
+        {
+            if (!new[] { "Cloudflare", "Google", "Quad9" }.Contains(provider, StringComparer.OrdinalIgnoreCase))
+                throw new NotSupportedException("Выберите поддерживаемый защищённый DNS.");
+            resolver = ConfigBuilder.BuildDnsServer(settings);
+        }
+        resolver["detour"] = "proxy";
+
+        var serializer = new JavaScriptSerializer();
+        string json = includeTunnel ? RenderTunnel(port, user, password, session) : Render(port, user, password);
+        var config = serializer.Deserialize<Dictionary<string, object>>(json);
+        if (includeTunnel)
+        {
+            var tun = ((System.Collections.IEnumerable)config["inbounds"]).Cast<Dictionary<string, object>>()
+                .Single(inbound => Equals(inbound["type"], "tun"));
+            tun["auto_route"] = true;
+            tun["strict_route"] = true;
+        }
+
+        var outbound = ((System.Collections.IEnumerable)config["outbounds"]).Cast<Dictionary<string, object>>().Single();
+        if (!Equals(outbound["tag"], "proxy") || !Equals(outbound["server"], Address) || outbound.ContainsKey("detour"))
+            throw new InvalidOperationException("Ожидался один типизированный VPN-выход с IP-адресом.");
+        outbound["bind_interface"] = upstreamInterface;
+        outbound.Remove("domain_resolver");
+
+        config["dns"] = new Dictionary<string, object>
+        {
+            ["servers"] = new[] { resolver },
+            ["final"] = "secure-dns"
+        };
+        var route = new Dictionary<string, object> { ["final"] = "proxy" };
+        if (includeTunnel)
+            route["rules"] = new[]
+            {
+                new Dictionary<string, object>
+                {
+                    ["inbound"] = new[] { "tun-in" },
+                    ["port"] = 53,
+                    ["action"] = "hijack-dns"
+                }
+            };
+        config["route"] = route;
+
+        return serializer.Serialize(config);
+    }
+
     internal string RenderBoundTunnel(int port,string user,string password,Guid session,WindowsEndpointRoute upstream)
     {
         if(upstream==null||!upstream.Endpoint.Equals(IPAddress.Parse(Address)))throw new ArgumentException("Matching kernel-selected upstream required.");
@@ -199,7 +270,14 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
         => CreateCore(expected,connection,false);
     internal static GuardServiceProxyConfiguration CreateTunnel(GuardOwnerPolicy expected, GuardServiceConnection connection)
         => CreateCore(expected,connection,true);
-    private static GuardServiceProxyConfiguration CreateCore(GuardOwnerPolicy expected, GuardServiceConnection connection, bool tunnel)
+    internal static GuardServiceProxyConfiguration CreateVpnOnlyTunnel(GuardOwnerPolicy expected,
+        GuardServiceConnection connection, RoutingSettings secureDnsSettings, bool fullTunnel)
+    {
+        if (secureDnsSettings == null) throw new ArgumentNullException(nameof(secureDnsSettings));
+        return CreateCore(expected, connection, fullTunnel, secureDnsSettings);
+    }
+    private static GuardServiceProxyConfiguration CreateCore(GuardOwnerPolicy expected,
+        GuardServiceConnection connection, bool tunnel, RoutingSettings secureDnsSettings = null)
     {
         TrafficGuardServiceIdentity.Demand();
         if (expected == null || connection == null) throw new ArgumentNullException("Service owner/connection required.");
@@ -215,7 +293,7 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
             creator = Process.GetCurrentProcess(); if (creator.Handle == IntPtr.Zero) throw new InvalidOperationException("Missing service process handle.");
             TrafficGuardServiceIdentity.ValidateServerProcess((uint)creator.Id);
             if(tunnel){tunnelLease=MachineTunnelLease.TryCreateForService();if(tunnelLease==null)throw new TunnelLeaseBusyException();}
-            var upstream=tunnel?WindowsEndpointRoute.Capture(IPAddress.Parse(connection.Address)):null;
+            var upstream = tunnel || secureDnsSettings != null ? WindowsEndpointRoute.Capture(IPAddress.Parse(connection.Address)) : null;
             var session = Guid.NewGuid(); string sessions = Path.Combine(journal, "CoreSessions"); GuardMachineJournalSecurity.PrepareDirectory(sessions);
             string candidateScope = Path.Combine(sessions, session.ToString("N")); if (Directory.Exists(candidateScope) || File.Exists(candidateScope)) throw new IOException("Session collision.");
             GuardMachineJournalSecurity.PrepareDirectory(candidateScope); scope = candidateScope;
@@ -225,8 +303,17 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
             string json=connection.Render(port,user,password);GuardTunnelIntent intent=null;
             if(tunnel)
             {
-                var managed=TunnelNetworkPreflight.PrepareManaged(connection.RenderBoundTunnel(port,user,password,session,upstream),TunnelNetworkPreflight.Capture(),true);
+                string generated = secureDnsSettings == null
+                    ? connection.RenderBoundTunnel(port, user, password, session, upstream)
+                    : connection.RenderVpnOnlyTunnel(port, user, password, session, upstream.InterfaceName, secureDnsSettings);
+                upstream.DemandBeforeLaunch();
+                var managed = TunnelNetworkPreflight.PrepareManaged(generated, TunnelNetworkPreflight.Capture(), true);
                 json=managed.Json;intent=GuardTunnelIntent.Capture(session,managed.Addresses);
+            }
+            else if (secureDnsSettings != null)
+            {
+                json = connection.RenderVpnOnlyTunnel(port, user, password, session, upstream.InterfaceName, secureDnsSettings, false);
+                upstream.DemandBeforeLaunch();
             }
             byte[] bytes = Encoding.UTF8.GetBytes(json);
             string hash; using (var sha = SHA256.Create()) hash = Convert.ToBase64String(sha.ComputeHash(bytes));

@@ -3,7 +3,8 @@ param(
     [string]$AppOutput = (Join-Path $PSScriptRoot '..\bin\Release\NOVA VPN.exe'),
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\..\outputs'),
     [string]$RecoveredPayloadDirectory = $null,
-    [string]$PatchedCorePackage = $null
+    [string]$PatchedCorePackage = $null,
+    [switch]$VpnOnlyBeta
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,6 +33,11 @@ if ([string]::IsNullOrWhiteSpace($RecoveredPayloadDirectory)) {
 }
 if (-not (Test-Path -LiteralPath $AppOutput -PathType Leaf)) { throw "Не найдена собранная NOVA: $AppOutput" }
 
+$appAssembly = [Reflection.Assembly]::LoadFile([IO.Path]::GetFullPath($AppOutput))
+$betaType = $appAssembly.GetType('NovaVpn.VpnOnlyBeta', $false)
+$betaField = if ($betaType) { $betaType.GetField('Included', [Reflection.BindingFlags]'Static,NonPublic') }
+$isBetaApp = $null -ne $betaField -and $betaField.IsLiteral -and [bool]$betaField.GetRawConstantValue()
+if ($isBetaApp -ne $VpnOnlyBeta.IsPresent) { throw 'The client build and installer must use the same VPN-only beta switch.' }
 $companionNames = @('NOVA Core Host.exe', 'NOVA Traffic Guard.exe', 'NOVA Guard Recovery.exe', 'NOVA Guard Setup.exe')
 foreach ($name in $companionNames) {
     if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $AppOutput) $name) -PathType Leaf)) {
@@ -80,6 +86,7 @@ $compilerArgs = @('/nologo','/codepage:65001','/target:winexe','/platform:anycpu
     '/reference:System.Windows.Forms.dll','/reference:System.Drawing.dll','/reference:Microsoft.CSharp.dll','/reference:System.Xml.dll',
     '/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll','/reference:System.Web.Extensions.dll',
     $versionSource,$installerSource,$installerSafetySource,$installerTransactionSource,$installerRegistrySource,$installerShortcutSource,$installerStartupSource,$startupPolicySource,$installerUninstallSource,$installationLeaseSource)
+if ($VpnOnlyBeta) { $compilerArgs += @('/define:NOVA_VPN_ONLY_BETA','/platform:x64') }
 & $csc @compilerArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'Не удалось собрать компонент удаления.' }
 
@@ -408,6 +415,7 @@ $packagerArgs = @('/nologo','/codepage:65001','/target:winexe','/platform:anycpu
     ('/resource:' + $payloadZip + ',NOVA.Payload.zip'),
     ('/resource:' + $uninstaller + ',NOVA.Uninstaller.exe'),
     $versionSource,$installerSource,$installerSafetySource,$installerTransactionSource,$installerRegistrySource,$installerShortcutSource,$installerStartupSource,$startupPolicySource,$installerUninstallSource,$installationLeaseSource)
+if ($VpnOnlyBeta) { $packagerArgs += @('/define:NOVA_VPN_ONLY_BETA','/platform:x64') }
 & $csc @packagerArgs
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagedSetup -PathType Leaf)) { throw 'Не удалось собрать единый установщик с встроенными компонентами.' }
 if ((Get-Item -LiteralPath $stagedSetup).Length -le (Get-Item -LiteralPath $payloadZip).Length) { throw 'Установщик не содержит полный архив приложения.' }
