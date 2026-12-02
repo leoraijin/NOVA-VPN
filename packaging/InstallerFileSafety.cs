@@ -134,45 +134,63 @@ internal static class InstallerGuardSafety
             if (!new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                 throw new UnauthorizedAccessException("Для обслуживания службы NOVA нужны права администратора.");
 
+        bool registered = new WindowsGuardProbe().ServiceRegistered();
         if (!Directory.Exists(target))
         {
-            var security = new DirectorySecurity();
-            security.SetOwner(AdminSid);
-            security.SetAccessRuleProtection(true, false);
-            var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-            security.AddAccessRule(new FileSystemAccessRule(AdminSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-            security.AddAccessRule(new FileSystemAccessRule(UsersSid, FileSystemRights.ReadAndExecute, inheritance, PropagationFlags.None, AccessControlType.Allow));
-            Directory.CreateDirectory(target, security);
+            if (registered) throw new InvalidDataException("Папка зарегистрированной службы NOVA отсутствует.");
+            Directory.CreateDirectory(target, CreateGuardRootSecurity());
         }
-        bool registered = new WindowsGuardProbe().ServiceRegistered();
-        if (!registered)
+        else if (!registered)
         {
-            ValidateVpnOnlyBetaPath(target, false, true);
-            var security = Directory.GetAccessControl(target);
-            if (!security.AreAccessRulesProtected)
+            var inheritedSecurity = Directory.GetAccessControl(target);
+            if (!inheritedSecurity.AreAccessRulesProtected)
             {
-                security.SetAccessRuleProtection(true, true);
-                Directory.SetAccessControl(target, security);
+                ValidateVpnOnlyBetaPath(target, true, allowProgramFilesInheritance: true);
+                Directory.SetAccessControl(target, CreateGuardRootSecurity());
             }
         }
         ValidateVpnOnlyBetaPath(target, true);
         return registered;
     }
 
-    internal static void ValidateVpnOnlyBetaPath(string path, bool root, bool directory = false)
+    private static DirectorySecurity CreateGuardRootSecurity()
     {
-        FileSystemSecurity security = root || directory ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
-        var owner = security.GetOwner(typeof(SecurityIdentifier));
-        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
-            !owner.Equals(SystemSid) && !owner.Equals(AdminSid) || root && !security.AreAccessRulesProtected)
+        var security = new DirectorySecurity();
+        security.SetOwner(AdminSid);
+        security.SetAccessRuleProtection(true, false);
+        var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        security.AddAccessRule(new FileSystemAccessRule(AdminSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(UsersSid, FileSystemRights.ReadAndExecute, inheritance, PropagationFlags.None, AccessControlType.Allow));
+        return security;
+    }
+
+    private static readonly SecurityIdentifier TrustedInstallerSid =
+        new SecurityIdentifier("S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464");
+    private static readonly SecurityIdentifier CreatorOwnerSid = new SecurityIdentifier(WellKnownSidType.CreatorOwnerSid, null);
+
+    internal static void ValidateVpnOnlyBetaPath(string path, bool root, bool allowProgramFilesInheritance = false)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
             throw new UnauthorizedAccessException("Компонент службы NOVA находится в недоверенной папке.");
-        var write = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
+        FileSystemSecurity security = root ? (FileSystemSecurity)Directory.GetAccessControl(path) : File.GetAccessControl(path);
+        var owner = security.GetOwner(typeof(SecurityIdentifier));
+        if ((!owner.Equals(SystemSid) && !owner.Equals(AdminSid)) ||
+            (root && !security.AreAccessRulesProtected && !allowProgramFilesInheritance))
+            throw new UnauthorizedAccessException("Компонент службы NOVA находится в недоверенной папке.");
+        const int genericWriteOrAll = 0x50000000;
+        const FileSystemRights write = FileSystemRights.Write | FileSystemRights.Delete | FileSystemRights.DeleteSubdirectoriesAndFiles |
                     FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
         foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
-            if (rule.AccessControlType == AccessControlType.Allow && (rule.FileSystemRights & write) != 0 &&
-                !rule.IdentityReference.Equals(SystemSid) && !rule.IdentityReference.Equals(AdminSid))
-                throw new UnauthorizedAccessException("Обычные пользователи не должны изменять компоненты службы NOVA.");
+        {
+            if (rule.AccessControlType != AccessControlType.Allow ||
+                ((int)rule.FileSystemRights & ((int)write | genericWriteOrAll)) == 0 ||
+                rule.IdentityReference.Equals(SystemSid) || rule.IdentityReference.Equals(AdminSid)) continue;
+            if (allowProgramFilesInheritance && rule.IsInherited &&
+                (rule.IdentityReference.Equals(TrustedInstallerSid) ||
+                 (rule.IdentityReference.Equals(CreatorOwnerSid) && (rule.PropagationFlags & PropagationFlags.InheritOnly) != 0))) continue;
+            throw new UnauthorizedAccessException("Обычные пользователи не должны изменять компоненты службы NOVA.");
+        }
     }
 #endif
 
