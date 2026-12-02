@@ -21,6 +21,9 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 26),
+            "В маршрутизации появился режим «Только через VPN» для выбранных программ.",
+            "При обрыве туннеля режим блокирует прямые TCP- и UDP-соединения выбранных программ. По умолчанию режим выключен."),
         new ReleaseNoteEntry(new Version(2, 6, 25),
             "Домены и поддомены .ru по умолчанию идут напрямую, в том числе когда приложению назначен VPN.",
             "Добавьте нужный сайт .ru в список сайтов VPN, чтобы направить его через выбранный сервер."),

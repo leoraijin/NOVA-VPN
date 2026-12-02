@@ -75,7 +75,7 @@ jobs:
           GOWORK: 'off'
         run: |
           $patch = (Resolve-Path -LiteralPath 'packaging/core-patches/sing-box-dns-latency.patch').Path
-          git -C work/sing-box apply --index $patch
+          git -C work/sing-box apply --index --ignore-space-change $patch
           if ($LASTEXITCODE) { throw 'sing-box DNS patch does not match the pinned source' }
           Push-Location work/sing-box
           try {
@@ -112,7 +112,7 @@ jobs:
           $revision = git -C work/reality-core rev-parse HEAD
           if ($LASTEXITCODE -ne 0 -or !(Select-String -LiteralPath NovaVpn/VpnEngine.cs -SimpleMatch ('"' + $revision + '"') -Quiet)) { throw 'Reality source revision mismatch' }
           $patch = (Resolve-Path -LiteralPath 'packaging/core-patches/reality-media-latency.patch').Path
-          git -C work/reality-core apply --index $patch
+          git -C work/reality-core apply --index --ignore-space-change $patch
           if ($LASTEXITCODE) { throw 'Reality DNS and QUIC patch does not match the pinned source' }
           Push-Location work/reality-core
           try {
