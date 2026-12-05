@@ -34,7 +34,7 @@ public sealed class GuardControlFrame
     public static GuardControlFrame Decode(byte[] encoded, bool response)
     {
         if (encoded == null || encoded.Length < 18 || encoded.Length > 65536 || encoded[0] != 1) throw new FormatException("Invalid control protocol version or frame size.");
-        if (response ? encoded[1] > 4 : encoded[1] < 1 || encoded[1] > (byte)GuardControlCommand.VpnOnly) throw new FormatException("Unknown control frame kind.");
+        if (response ? encoded[1] > 4 : encoded[1] < 1 || encoded[1] > (byte)GuardControlCommand.Claude) throw new FormatException("Unknown control frame kind.");
         byte[] id = new byte[16], body = new byte[encoded.Length - 18]; Buffer.BlockCopy(encoded, 2, id, 0, 16); Buffer.BlockCopy(encoded, 18, body, 0, body.Length);
         return new GuardControlFrame(encoded[1], new Guid(id), body);
     }
