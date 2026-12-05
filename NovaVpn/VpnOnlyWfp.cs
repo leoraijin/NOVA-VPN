@@ -9,13 +9,14 @@ namespace NovaVpn;
 
 public sealed partial class TrafficGuardNativeStore
 {
-    internal sealed class VpnOnlyWfp : IDisposable
+    internal sealed partial class VpnOnlyWfp : IDisposable
     {
         private const string DisplayName = "NOVA VPN / Apps only";
         private const string Annotation = "NOVA-VPN-ONLY-1";
         private readonly TrafficGuardNativeStore native;
         private IntPtr permits;
         private GuardCoreEndpointBinding binding;
+        private int claudeProxyPort;
 
         private VpnOnlyWfp(TrafficGuardNativeStore native) { this.native = native; }
 
@@ -55,19 +56,32 @@ public sealed partial class TrafficGuardNativeStore
         {
             if (binding != null && binding.Tunnel == null) return false;
             using var paths = new LocalApplicationLease(policy.Applications);
-            var rules = binding == null ? policy.Denials : policy.Denials.Concat(policy.TunnelPermits(binding));
+            IEnumerable<GuardFilter> rules = policy.Denials;
+            if (binding != null) rules = rules.Concat(policy.TunnelPermits(binding));
+            if (claudeProxyPort != 0) rules = rules.Concat(policy.ClaudeProxyPermits(claudeProxyPort));
             return ReadTransaction(native.engine, () =>
             {
-                using (var arena = new GuardNativeArena()) return VerifyCore(native.engine, Project(arena, rules));
+                using var arena = new GuardNativeArena();
+                return VerifyCore(native.engine, Project(arena, rules));
             });
         }
 
-        internal void AllowAttestedTunnel(VpnOnlyAppPolicy policy, GuardCoreEndpointBinding tunnelBinding)
+        internal void AllowAttestedTunnel(VpnOnlyAppPolicy policy, GuardCoreEndpointBinding tunnelBinding) =>
+            AllowTemporarily(policy, policy.TunnelPermits(tunnelBinding), () => tunnelBinding.Read(),
+                () => binding = tunnelBinding);
+
+        internal void AllowClaudeProxy(VpnOnlyAppPolicy policy, int port, Func<bool> listenerReady) =>
+            AllowTemporarily(policy, policy.ClaudeProxyPermits(port), () =>
+            {
+                if (!listenerReady()) throw new IOException("Локальный прокси Claude недоступен.");
+            }, () => claudeProxyPort = port);
+
+        private void AllowTemporarily(VpnOnlyAppPolicy policy, IReadOnlyCollection<GuardFilter> allowed,
+            Action validateEndpoint, Action rememberGrant)
         {
             native.DemandWrite(true);
             if (permits != IntPtr.Zero) throw new InvalidOperationException("A dynamic permission session already exists.");
             using var paths = new LocalApplicationLease(policy.Applications);
-            var allowed = policy.TunnelPermits(tunnelBinding);
             native.ValidateFilterLayers(allowed);
 
             var session = new GuardWfp.Session { Key = Guid.NewGuid(), Flags = 1, Timeout = 10000 };
@@ -76,7 +90,7 @@ public sealed partial class TrafficGuardNativeStore
             {
                 WriteTransaction(permits, () =>
                 {
-                    tunnelBinding.Read();
+                    validateEndpoint();
                     using (var arena = new GuardNativeArena())
                     {
                         // Verify the persistent protection in the same native
@@ -86,8 +100,8 @@ public sealed partial class TrafficGuardNativeStore
                         AddFilters(permits, arena, Project(arena, allowed));
                     }
                 });
-                binding = tunnelBinding;
-                if (!Verify(policy)) throw new IOException("Подтверждение правил туннеля Windows не прошло.");
+                rememberGrant();
+                if (!Verify(policy)) throw new IOException("Windows не подтвердила временное разрешение.");
             }
             catch
             {
@@ -105,6 +119,7 @@ public sealed partial class TrafficGuardNativeStore
             GuardWfp.Check(GuardWfp.FwpmEngineClose0(permits));
             permits = IntPtr.Zero;
             binding = null;
+            claudeProxyPort = 0;
         }
 
         internal void Remove()

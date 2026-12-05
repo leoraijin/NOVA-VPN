@@ -13,14 +13,15 @@ public sealed class WindowsEndpointRoute
 {
     readonly IPAddress endpoint, source;
     readonly string routeKey;
+    readonly bool physicalOnly;
     public ulong InterfaceLuid { get; }
     public uint InterfaceIndex { get; }
     public Guid InterfaceId { get; }
     public string InterfaceName { get; }
     public IPAddress Endpoint => Copy(endpoint);
     public IPAddress SourceAddress => Copy(source);
-    WindowsEndpointRoute(IPAddress endpoint, Selection selected, Guid id, string name)
-    { this.endpoint=Copy(endpoint);source=Copy(selected.Source);InterfaceLuid=selected.Luid;InterfaceIndex=selected.Index;InterfaceId=id;InterfaceName=name;routeKey=selected.Key; }
+    WindowsEndpointRoute(IPAddress endpoint, Selection selected, Guid id, string name, bool physicalOnly = false)
+    { this.endpoint=Copy(endpoint);source=Copy(selected.Source);InterfaceLuid=selected.Luid;InterfaceIndex=selected.Index;InterfaceId=id;InterfaceName=name;routeKey=selected.Key;this.physicalOnly=physicalOnly; }
     static IPAddress Copy(IPAddress ip) => ip.AddressFamily==AddressFamily.InterNetworkV6 ? new IPAddress(ip.GetAddressBytes(),ip.ScopeId) : new IPAddress(ip.GetAddressBytes());
     static uint U32(byte[] bytes,int offset) => BitConverter.ToUInt32(bytes,offset);
     static IPAddress Address(byte[] bytes,int offset)
@@ -32,7 +33,7 @@ public sealed class WindowsEndpointRoute
     }
     internal sealed class Selection
     {
-        internal ulong Luid;internal uint Index;internal IPAddress Source;internal string Key;
+        internal ulong Luid;internal uint Index;internal IPAddress Source;internal string Key;internal int PrefixLength;internal uint Metric;
     }
     internal static Selection Decode(IPAddress endpoint,byte[] row,byte[] bestSource)
     {
@@ -48,7 +49,7 @@ public sealed class WindowsEndpointRoute
         }
         ulong luid=BitConverter.ToUInt64(row,0);uint index=U32(row,8);
         if(luid==0||index==0||source.Equals(IPAddress.Any)||source.Equals(IPAddress.IPv6Any)||source.IsIPv6Multicast||source.AddressFamily==AddressFamily.InterNetwork&&source.GetAddressBytes()[0]>=224)throw new InvalidDataException("Missing best-route interface/source.");
-        return new Selection{Luid=luid,Index=index,Source=source,Key=luid+"|"+index+"|"+prefix+"/"+bits+"|"+nextHop+"|"+source+"|"+U32(row,84)+"|"+U32(row,88)+"|"+row[72]+"|"+row[92]+":"+row[93]+":"+row[94]+":"+row[95]+"|"+U32(row,100)};
+        return new Selection{Luid=luid,Index=index,Source=source,PrefixLength=bits,Metric=U32(row,84),Key=luid+"|"+index+"|"+prefix+"/"+bits+"|"+nextHop+"|"+source+"|"+U32(row,84)+"|"+U32(row,88)+"|"+row[72]+"|"+row[92]+":"+row[93]+":"+row[94]+":"+row[95]+"|"+U32(row,100)};
     }
     static Selection Query(IPAddress destination,ulong selectedLuid)
     {
@@ -96,10 +97,85 @@ public sealed class WindowsEndpointRoute
         var selected=Query(endpoint,interfaceLuid);var network=Interface(selected,out Guid id);
         if(selected.Key!=routeKey||id!=InterfaceId||network.Name!=InterfaceName)throw new IOException("VPN endpoint route changed; prepare a new connection.");
     }
-    public void DemandBeforeLaunch()=>Demand(0);
+    internal static WindowsEndpointRoute CapturePhysical(IPAddress destination)
+    {
+        if (destination == null) throw new ArgumentNullException(nameof(destination));
+        if (destination.IsIPv4MappedToIPv6) destination = destination.MapToIPv4();
+        var global = Query(destination, 0);
+        if (IsPhysical(global.Luid)) return CreatePhysical(destination, global);
+
+        // A desktop full tunnel can own the best default route. Query
+        // physical interfaces separately without overriding that route.
+        var candidates = NetworkInterface.GetAllNetworkInterfaces()
+            .Where(item => item.OperationalStatus == OperationalStatus.Up)
+            .Select(item => ReadPhysicalSelection(destination, item.Id))
+            .Where(item => item != null)
+            .OrderByDescending(item => item.PrefixLength).ThenBy(item => item.Metric).ToArray();
+        if (candidates.Length == 0 || candidates.Length > 1 &&
+            candidates[0].PrefixLength == candidates[1].PrefixLength && candidates[0].Metric == candidates[1].Metric)
+            throw new IOException("Не удалось однозначно определить физический интерфейс режима Claude.");
+        return CreatePhysical(destination, candidates[0]);
+    }
+
+    private static Selection ReadPhysicalSelection(IPAddress destination, string adapterId)
+    {
+        if (!Guid.TryParse(adapterId, out var guid) || ConvertInterfaceGuidToLuid(ref guid, out ulong luid) != 0 ||
+            !IsPhysical(luid)) return null;
+        try
+        {
+            var selection = Query(destination, luid);
+            return selection.Luid == luid ? selection : null;
+        }
+        catch (IOException) { return null; }
+    }
+
+    private static WindowsEndpointRoute CreatePhysical(IPAddress destination, Selection selected)
+    {
+        var network = Interface(selected, out Guid id);
+        var route = new WindowsEndpointRoute(destination, selected, id, network.Name, true);
+        route.DemandBeforeLaunch();
+        return route;
+    }
+
+    public void DemandBeforeLaunch()
+    {
+        if (physicalOnly) DemandCurrent();
+        else Demand(0);
+    }
     // Once a TUN is installed it may become the global best route. Revalidate
     // the deliberately selected upstream, not the TUN's new default route.
-    public void DemandCurrent()=>Demand(InterfaceLuid);
+    public void DemandCurrent()
+    {
+        Demand(InterfaceLuid);
+        if (physicalOnly) DemandPhysicalInterface();
+    }
+
+    internal void DemandPhysicalInterface()
+    {
+        if (!IsPhysical(InterfaceLuid)) throw new IOException("Физический интерфейс режима Claude недоступен.");
+    }
+
+    // MIB_IF_ROW2 through InterfaceAndOperStatusFlags (netioapi.h).
+    // The full output buffer includes the trailing counters and alignment.
+    [StructLayout(LayoutKind.Explicit, Size = 1352)]
+    private struct InterfaceRow
+    {
+        [FieldOffset(0)] internal ulong Luid;
+        [FieldOffset(1132)] internal uint TunnelType;
+        [FieldOffset(1152)] internal byte StatusFlags;
+    }
+
+    private static bool IsPhysical(ulong luid)
+    {
+        var row = new InterfaceRow { Luid = luid };
+        const byte hardware = 1, filter = 2, disconnected = 16, paused = 32;
+        return luid != 0 && GetIfEntry2(ref row) == 0 && row.TunnelType == 0 &&
+            (row.StatusFlags & (hardware | filter | disconnected | paused)) == hardware;
+    }
+
+    [DllImport("iphlpapi.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint GetIfEntry2(ref InterfaceRow row);
     [DllImport("iphlpapi.dll")][DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern uint GetBestRoute2(IntPtr luid,uint index,IntPtr source,IntPtr destination,uint options,IntPtr row,IntPtr bestSource);
     [DllImport("iphlpapi.dll")][DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

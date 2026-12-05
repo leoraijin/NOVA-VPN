@@ -134,10 +134,10 @@ internal static class VpnOnlyControl
         return VpnOnlyAppPolicy.NormalizeApplications(applications);
     }
 
-    private static void WriteConnection(BinaryWriter writer, VpnProfile profile, RoutingSettings dns)
+    internal static void WriteConnection(BinaryWriter writer, VpnProfile profile, RoutingSettings dns, string resolvedAddress = null)
     {
         if (profile == null || dns == null) throw new ArgumentException("Выберите сервер и защищённый DNS.");
-        GuardServiceConnection.FromProfile(profile, profile.Server);
+        GuardServiceConnection.FromProfile(profile, resolvedAddress ?? profile.Server);
         writer.Write(profile.Port);
         foreach (string field in new[] { profile.Server, profile.Protocol, profile.UserId, profile.Password,
             profile.Method, profile.Transport, profile.Security, profile.Flow, profile.Sni, profile.Host,
@@ -147,6 +147,12 @@ internal static class VpnOnlyControl
     }
 
     internal static Action ReadConnection(BinaryReader reader, VpnOnlyProtection protection)
+    {
+        var connection = ReadTypedConnection(reader, null, out var dns);
+        return () => protection.Connect(connection, dns);
+    }
+
+    internal static GuardServiceConnection ReadTypedConnection(BinaryReader reader, string resolvedAddress, out RoutingSettings dns)
     {
         var profile = new VpnProfile
         {
@@ -168,9 +174,8 @@ internal static class VpnOnlyControl
             Obfs = reader.ReadString(),
             ObfsPassword = reader.ReadString()
         };
-        var dns = new RoutingSettings { DnsMode = reader.ReadString(), DnsProvider = reader.ReadString(), CustomDnsEndpoint = reader.ReadString() };
-        var connection = GuardServiceConnection.FromProfile(profile, profile.Server);
-        return () => protection.Connect(connection, dns);
+        dns = new RoutingSettings { DnsMode = reader.ReadString(), DnsProvider = reader.ReadString(), CustomDnsEndpoint = reader.ReadString() };
+        return GuardServiceConnection.FromProfile(profile, resolvedAddress ?? profile.Server);
     }
 }
 
@@ -260,7 +265,7 @@ internal sealed class VpnOnlyControlDispatcher
             case VpnOnlyCommand.Enable: return protection.Enable;
             case VpnOnlyCommand.Connect: return VpnOnlyControl.ReadConnection(reader, protection);
             case VpnOnlyCommand.Disconnect: return protection.Disconnect;
-            case VpnOnlyCommand.Disable: return protection.Disable;
+            case VpnOnlyCommand.Disable: return () => protection.Disable();
             default: throw new FormatException("Invalid app-protection command.");
         }
     }

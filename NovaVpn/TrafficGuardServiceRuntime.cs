@@ -37,6 +37,7 @@ public sealed class TrafficGuardServiceRuntime : IDisposable
     }
     private readonly TaskCompletionSource<Exception> coreFailure = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
     public GuardRecoveryStatus Status => controller.RefreshStatus();
+    public void SetClaudeSuspended(bool suspended) => vpnOnly?.SetClaudeSuspended(suspended);
     private TrafficGuardServiceRuntime(GuardFileRecoveryJournal journal, TrafficGuardNativeStore store, GuardRecoveryController controller, GuardOwnerPolicy owner, CancellationToken token)
     {
         this.journal = journal; this.store = store; this.controller = controller; ownerPolicy = owner;
@@ -49,12 +50,15 @@ public sealed class TrafficGuardServiceRuntime : IDisposable
                 ? (vpnOnly = new VpnOnlyProtection(owner, journal,
                     () => controller.RefreshStatus() == GuardRecoveryStatus.Disabled, token))
                 : null);
+            var claudeCommands = new ClaudeControlDispatcher(owner, vpnOnly);
             try
             {
                 pipe = GuardControlPipe.OpenForService(owner.OwnerSid, (request, peer) =>
-                    request.Kind == (byte)GuardControlCommand.VpnOnly
-                        ? appCommands.Execute(request, peer)
-                        : dispatcher.Execute(request, peer));
+                {
+                    if (request.Kind == (byte)GuardControlCommand.VpnOnly) return appCommands.Execute(request, peer);
+                    if (request.Kind == (byte)GuardControlCommand.Claude) return claudeCommands.Execute(request, peer);
+                    return dispatcher.Execute(request, peer);
+                });
             }
             catch
             {

@@ -91,6 +91,16 @@ internal sealed class VpnOnlyAppPolicy
         return filters.AsReadOnly();
     }
 
+    internal GuardFilter[] ClaudeProxyPermits(int port)
+    {
+        if (port < 1 || port > 65535) throw new ArgumentOutOfRangeException(nameof(port));
+        return Applications.Select(path => Rule(path, GuardLayer.ConnectV4, "claude-proxy", true,
+            0, LoopbackDenyWeight + 1, new GuardCondition(GuardField.Loopback, "1"),
+            new GuardCondition(GuardField.RemoteAddress, "127.0.0.1"),
+            new GuardCondition(GuardField.RemotePort, port.ToString(CultureInfo.InvariantCulture)),
+            new GuardCondition(GuardField.Protocol, "6"))).ToArray();
+    }
+
     private GuardFilter Rule(string path, GuardLayer layer, string role, bool permit, uint flags, ulong weight,
         params GuardCondition[] limits)
     {

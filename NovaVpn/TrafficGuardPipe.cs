@@ -11,7 +11,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace NovaVpn;
 
-public enum GuardControlCommand : byte { Status = 1, Enable = 2, Disable = 3, AttachTunnel = 4, VpnOnly = 5 }
+public enum GuardControlCommand : byte { Status = 1, Enable = 2, Disable = 3, AttachTunnel = 4, VpnOnly = 5, Claude = 6 }
 public enum GuardControlResult : byte { Success = 0, Denied = 1, Invalid = 2, NotReady = 3, Failed = 4 }
 
 public sealed class GuardControlFrame

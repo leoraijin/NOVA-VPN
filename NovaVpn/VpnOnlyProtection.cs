@@ -32,7 +32,7 @@ internal sealed class VpnOnlySnapshot
     }
 }
 
-internal sealed class VpnOnlyProtection : IDisposable
+internal sealed partial class VpnOnlyProtection : IDisposable
 {
     private readonly object sync = new object();
     private readonly GuardOwnerPolicy owner;
@@ -76,12 +76,15 @@ internal sealed class VpnOnlyProtection : IDisposable
         }
     }
 
-    internal VpnOnlySnapshot Snapshot()
+    internal VpnOnlySnapshot Snapshot(bool showClaude = false)
     {
         lock (sync)
         {
             DemandOpen();
-            return new VpnOnlySnapshot(status, reason, intent?.Applications, outage, desiredConnection != null);
+            if (intent?.IsClaude == true && !showClaude)
+                return new VpnOnlySnapshot(VpnOnlyStatus.Disabled, "", Array.Empty<string>(), 0, false);
+            return new VpnOnlySnapshot(status, reason, intent?.Applications, outage,
+                desiredConnection != null || claudeSession?.WantsConnection == true);
         }
     }
 
@@ -90,6 +93,7 @@ internal sealed class VpnOnlyProtection : IDisposable
         lock (sync)
         {
             DemandOpen();
+            DemandOrdinaryMode();
             var selection = VpnOnlyAppPolicy.NormalizeApplications(paths);
             if (status == VpnOnlyStatus.Disabled)
             {
@@ -107,6 +111,7 @@ internal sealed class VpnOnlyProtection : IDisposable
         lock (sync)
         {
             DemandOpen();
+            DemandOrdinaryMode();
             if (intent == null) throw new InvalidOperationException("Сначала выберите приложения.");
             Apply(intent.Applications);
         }
@@ -117,6 +122,7 @@ internal sealed class VpnOnlyProtection : IDisposable
         lock (sync)
         {
             DemandOpen();
+            DemandOrdinaryMode();
             if (intent?.Phase != VpnOnlyPhase.Armed || policy == null || !legacyGuardDisabled())
                 throw new InvalidOperationException("Сначала включите защиту приложений.");
             if (dnsSettings == null) throw new ArgumentNullException(nameof(dnsSettings));
@@ -138,17 +144,20 @@ internal sealed class VpnOnlyProtection : IDisposable
         lock (sync)
         {
             DemandOpen();
+            DemandOrdinaryMode();
             ForgetConnection();
             StopSession();
             if (policy != null) ReportWaiting("VPN отключён.");
         }
     }
 
-    internal void Disable()
+    internal void Disable(bool fromClaude = false)
     {
         lock (sync)
         {
             DemandOpen();
+            if (!fromClaude) DemandOrdinaryMode();
+            else if (intent?.IsClaude != true) throw new InvalidOperationException("Режим Claude выключен.");
             ForgetConnection();
             StopSession();
             var applications = (IEnumerable<string>)intent?.Applications ?? Array.Empty<string>();
@@ -156,19 +165,22 @@ internal sealed class VpnOnlyProtection : IDisposable
                 Save(VpnOnlyPhase.Disabling, applications);
             SetUnverified("Проверяем снятие защиты приложений.");
             filters.Remove();
-            Save(VpnOnlyPhase.Disabled, applications);
+            StopClaudeNetworkObserver();
+            claudeSession?.Dispose();
+            claudeSession = null;
+            Save(VpnOnlyPhase.Disabled, applications, clearClaude: true);
             policy = null;
             status = VpnOnlyStatus.Disabled;
             reason = "";
         }
     }
 
-    private void Apply(IReadOnlyCollection<string> apps)
+    private void Apply(IReadOnlyCollection<string> apps, bool selectClaude = false)
     {
         if (!legacyGuardDisabled()) throw new InvalidOperationException("Выключите общесистемную защиту перед включением защиты приложений.");
         var next = new VpnOnlyAppPolicy(owner.OwnerSid, apps);
         StopSession();
-        Save(VpnOnlyPhase.Applying, next.Applications);
+        Save(VpnOnlyPhase.Applying, next.Applications, selectClaude);
         policy = next;
         SetUnverified("Проверяем правила брандмауэра Windows.");
         filters.SetDenials(next);
@@ -188,7 +200,7 @@ internal sealed class VpnOnlyProtection : IDisposable
             intent = saved;
             if (intent?.Phase == VpnOnlyPhase.Disabling)
             {
-                Disable();
+                Disable(intent.IsClaude);
                 return;
             }
             if (intent == null || intent.Phase == VpnOnlyPhase.Disabled)
@@ -215,6 +227,11 @@ internal sealed class VpnOnlyProtection : IDisposable
         lock (sync)
         {
             if (disposed || intent?.Phase != VpnOnlyPhase.Armed || policy == null) return;
+            if (intent.IsClaude)
+            {
+                UpdateClaude();
+                return;
+            }
             try
             {
                 if (!legacyGuardDisabled())
@@ -323,9 +340,9 @@ internal sealed class VpnOnlyProtection : IDisposable
         reason = explanation;
     }
 
-    private void Save(VpnOnlyPhase phase, IEnumerable<string> apps)
+    private void Save(VpnOnlyPhase phase, IEnumerable<string> apps, bool selectClaude = false, bool clearClaude = false)
     {
-        var next = new VpnOnlyIntent(owner, phase, apps);
+        var next = new VpnOnlyIntent(owner, phase, apps, !clearClaude && (selectClaude || intent?.IsClaude == true));
         journal.WriteVpnOnly(next);
         intent = next;
     }
@@ -349,8 +366,12 @@ internal sealed class VpnOnlyProtection : IDisposable
         try { filters.RevokePermits(); }
         finally
         {
-            try { session?.Dispose(); }
-            finally { session = null; }
+            try { claudeSession?.StopCore(); }
+            finally
+            {
+                try { session?.Dispose(); }
+                finally { session = null; }
+            }
         }
     }
 
@@ -371,6 +392,7 @@ internal sealed class VpnOnlyProtection : IDisposable
         {
             if (disposed) return;
             disposed = true;
+            StopClaudeNetworkObserver();
             stopping.Cancel();
         }
         try { watcher.GetAwaiter().GetResult(); }

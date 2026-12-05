@@ -14,17 +14,21 @@ internal sealed class VpnOnlyIntent
 {
     internal const int MaxBytes = 40960;
     private static readonly byte[] Magic = Encoding.ASCII.GetBytes("NOVAPP01");
+    private static readonly byte[] ClaudeMagic = Encoding.ASCII.GetBytes("NOVAPP02");
     private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
     internal GuardOwnerPolicy Owner { get; }
     internal VpnOnlyPhase Phase { get; }
     internal ReadOnlyCollection<string> Applications { get; }
 
-    internal VpnOnlyIntent(GuardOwnerPolicy owner, VpnOnlyPhase phase, IEnumerable<string> applications)
+    internal bool IsClaude { get; }
+
+    internal VpnOnlyIntent(GuardOwnerPolicy owner, VpnOnlyPhase phase, IEnumerable<string> applications, bool isClaude = false)
     {
         Owner = owner ?? throw new ArgumentNullException(nameof(owner));
         if (!Enum.IsDefined(typeof(VpnOnlyPhase), phase)) throw new FormatException("Invalid application protection phase.");
         Phase = phase;
+        IsClaude = isClaude;
         Applications = Array.AsReadOnly(VpnOnlyAppPolicy.NormalizeApplications(applications));
         if (Phase != VpnOnlyPhase.Disabled && Applications.Count == 0)
             throw new FormatException("Application protection needs at least one executable.");
@@ -38,7 +42,7 @@ internal sealed class VpnOnlyIntent
         using (var stream = new MemoryStream())
         using (var writer = new BinaryWriter(stream, StrictUtf8, true))
         {
-            writer.Write(Magic);
+            writer.Write(IsClaude ? ClaudeMagic : Magic);
             var owner = Owner.Encode();
             writer.Write((byte)owner.Length);
             writer.Write(owner);
@@ -57,7 +61,9 @@ internal sealed class VpnOnlyIntent
         using (var stream = new MemoryStream(data, false))
         using (var reader = new BinaryReader(stream, StrictUtf8))
         {
-            if (!reader.ReadBytes(Magic.Length).SequenceEqual(Magic))
+            byte[] identifier = reader.ReadBytes(Magic.Length);
+            bool isClaude = identifier.SequenceEqual(ClaudeMagic);
+            if (!isClaude && !identifier.SequenceEqual(Magic))
                 throw new InvalidDataException("Invalid application protection intent header.");
             var owner = GuardOwnerPolicy.Decode(reader.ReadBytes(reader.ReadByte()));
             var phase = (VpnOnlyPhase)reader.ReadByte();
@@ -66,7 +72,7 @@ internal sealed class VpnOnlyIntent
             var paths = new string[count];
             for (int i = 0; i < paths.Length; i++) paths[i] = reader.ReadString();
             if (stream.Position != stream.Length) throw new InvalidDataException("Trailing application protection intent data.");
-            var intent = new VpnOnlyIntent(owner, phase, paths);
+            var intent = new VpnOnlyIntent(owner, phase, paths, isClaude);
             if (!intent.Applications.SequenceEqual(paths))
                 throw new InvalidDataException("Noncanonical application protection intent.");
             return intent;

@@ -35,7 +35,7 @@ $compilerArgs = @('/nologo','/target:winexe','/langversion:latest','/optimize+',
     "/out:$OutputPath\NOVA VPN.exe", "/win32icon:$source\Assets\nova-desktop-v3.ico",
     "/win32manifest:$source\$manifest", "/resource:$resourcePath,NOVA VPN.g.resources")
 foreach ($reference in @('Microsoft.CSharp','System','System.Core','System.IO.Compression','System.IO.Compression.FileSystem',
-    'System.Drawing','System.Net.Http','System.Runtime.Serialization','System.Security','System.Web.Extensions','System.Windows.Forms','System.Xml','System.Xaml')) {
+    'System.Drawing','System.Management','System.Net.Http','System.Runtime.Serialization','System.Security','System.Web.Extensions','System.Windows.Forms','System.Xml','System.Xaml')) {
     $compilerArgs += "/reference:$framework\$reference.dll"
 }
 foreach ($reference in @('PresentationCore','PresentationFramework','WindowsBase')) { $compilerArgs += "/reference:$framework\WPF\$reference.dll" }

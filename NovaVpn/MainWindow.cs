@@ -313,6 +313,7 @@ public sealed partial class MainWindow : Window
 		RoutedEventHandler value = async delegate
 		{
             if (VpnOnlyAvailableInDesktop) await StartVpnOnlyUpdatesAsync();
+            StartClaudeUpdates();
             ScheduleRetiredProfileCleanup();
 			await UpdateSubscriptionsIfDueAsync(false);
 			SyncSubscriptionTimer();
@@ -356,6 +357,7 @@ public sealed partial class MainWindow : Window
 		base.Closing += delegate
 		{
             vpnOnlyTimer?.Stop();
+            claudeTimer?.Stop();
             gamingSessionTimer?.Stop();
             gamingCancellation?.Cancel();
             GamingProbeService.StopAll();
@@ -1062,11 +1064,19 @@ public sealed partial class MainWindow : Window
         var dualVpn = BuildDualVpnControl();
         Grid.SetRow(dualVpn, 4);
         grid.Children.Add(dualVpn);
+        int claudeRows = VpnOnlyAvailableInDesktop ? 1 : 0;
+        if (claudeRows != 0)
+        {
+            grid.RowDefinitions.Insert(5, new RowDefinition { Height = GridLength.Auto });
+            var claudePanel = BuildClaudeCard();
+            Grid.SetRow(claudePanel, 5);
+            grid.Children.Add(claudePanel);
+        }
         Border zapretPanel = BuildZapretPanel(vpnProfile);
-		Grid.SetRow(zapretPanel, 5);
+		Grid.SetRow(zapretPanel, 5 + claudeRows);
 		grid.Children.Add(zapretPanel);
 		UIElement insights = BuildHomeInsights(vpnProfile);
-		Grid.SetRow(insights, 7);
+		Grid.SetRow(insights, 7 + claudeRows);
 		grid.Children.Add(insights);
 		return TouchScrollViewer(new ScrollViewer
 		{
@@ -2898,6 +2908,7 @@ public sealed partial class MainWindow : Window
             appsOnly.Name = "VpnOnlyApplications";
             appsOnly.Click += delegate { ShowVpnOnlyApplications(); };
             routingTransfers.Children.Add(appsOnly);
+            routingTransfers.Children.Add(ClaudeSettingsButton());
         }
         routingTransfers.Children.Add(SettingsExportButton());
         var assignments=SmallButton("Серверы для приложений и сайтов");assignments.Name="EditMultiServerRouting";
@@ -3326,6 +3337,7 @@ public sealed partial class MainWindow : Window
     {
         var layout=new DockPanel {ClipToBounds = true};var actions=new WrapPanel {Name = "RoutingToolbar"};
         actions.Children.Add(SettingsImportButton("routing"));actions.Children.Add(SettingsExportButton());
+        if (VpnOnlyAvailableInDesktop) actions.Children.Add(ClaudeSettingsButton());
         var edit=SmallButton("Назначения серверов");edit.Name="EditMultiServerRouting";edit.IsEnabled=CanEditServerAssignments();
         edit.ToolTip="Применение проверит конфигурацию и переподключит VPN.";edit.Click+=async delegate{await EditMultiServerRoutingAsync();};actions.Children.Add(edit);
         var disable=SmallButton(state.MultiServerRoutingHistory?.SingleServerRouting!=null?"Вернуть прежнюю маршрутизацию":"Отключить назначения");

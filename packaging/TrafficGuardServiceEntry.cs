@@ -10,6 +10,7 @@ internal sealed class TrafficGuardWindowsService : ServiceBase
     private CancellationTokenSource cancellation;
     private Task worker;
     private volatile bool ready;
+    private volatile TrafficGuardServiceRuntime activeRuntime;
     internal bool WorkerReady { get { return ready; } }
     internal Exception WorkerError { get; private set; }
     internal TrafficGuardWindowsService() : this(token => TrafficGuardServiceRuntime.Open(token)) { }
@@ -17,7 +18,7 @@ internal sealed class TrafficGuardWindowsService : ServiceBase
     {
         this.initialize = initialize;
         ServiceName = TrafficGuardCompiler.ServiceName;
-        CanStop = true; CanShutdown = true; CanPauseAndContinue = false;
+        CanStop = true; CanShutdown = true; CanPauseAndContinue = false; CanHandlePowerEvent = true;
         AutoLog = false; // Event source provisioning belongs to the future installer.
     }
     protected override void OnStart(string[] args)
@@ -34,9 +35,15 @@ internal sealed class TrafficGuardWindowsService : ServiceBase
                 {
                     if (session == null) throw new InvalidOperationException("Service initialization returned no session.");
                     token.ThrowIfCancellationRequested();
-                    ready = true;
                     var runtime = session as TrafficGuardServiceRuntime;
-                    if (runtime != null) runtime.Wait(token); else token.WaitHandle.WaitOne();
+                    activeRuntime = runtime;
+                    ready = true;
+                    try
+                    {
+                        if (runtime != null) runtime.Wait(token);
+                        else token.WaitHandle.WaitOne();
+                    }
+                    finally { activeRuntime = null; }
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -63,6 +70,14 @@ internal sealed class TrafficGuardWindowsService : ServiceBase
         // Worker cleanup may revoke session grants and stop its core. It never
         // writes a Disabled intent or removes persistent deny protection here.
     }
+    protected override bool OnPowerEvent(PowerBroadcastStatus status)
+    {
+        if (status == PowerBroadcastStatus.Suspend) activeRuntime?.SetClaudeSuspended(true);
+        if (status == PowerBroadcastStatus.ResumeAutomatic || status == PowerBroadcastStatus.ResumeSuspend ||
+            status == PowerBroadcastStatus.ResumeCritical) activeRuntime?.SetClaudeSuspended(false);
+        return true;
+    }
+
     protected override void OnShutdown() { OnStop(); }
     protected override void Dispose(bool disposing)
     {

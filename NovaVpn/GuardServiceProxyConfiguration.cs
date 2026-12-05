@@ -276,8 +276,14 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
         if (secureDnsSettings == null) throw new ArgumentNullException(nameof(secureDnsSettings));
         return CreateCore(expected, connection, fullTunnel, secureDnsSettings);
     }
+    internal static GuardServiceProxyConfiguration CreateClaudeProxy(GuardOwnerPolicy expected,
+        GuardServiceConnection connection, RoutingSettings secureDnsSettings)
+    {
+        if (secureDnsSettings == null) throw new ArgumentNullException(nameof(secureDnsSettings));
+        return CreateCore(expected, connection, false, secureDnsSettings, true);
+    }
     private static GuardServiceProxyConfiguration CreateCore(GuardOwnerPolicy expected,
-        GuardServiceConnection connection, bool tunnel, RoutingSettings secureDnsSettings = null)
+        GuardServiceConnection connection, bool tunnel, RoutingSettings secureDnsSettings = null, bool physicalUpstream = false)
     {
         TrafficGuardServiceIdentity.Demand();
         if (expected == null || connection == null) throw new ArgumentNullException("Service owner/connection required.");
@@ -293,7 +299,8 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
             creator = Process.GetCurrentProcess(); if (creator.Handle == IntPtr.Zero) throw new InvalidOperationException("Missing service process handle.");
             TrafficGuardServiceIdentity.ValidateServerProcess((uint)creator.Id);
             if(tunnel){tunnelLease=MachineTunnelLease.TryCreateForService();if(tunnelLease==null)throw new TunnelLeaseBusyException();}
-            var upstream = tunnel || secureDnsSettings != null ? WindowsEndpointRoute.Capture(IPAddress.Parse(connection.Address)) : null;
+            var upstream = physicalUpstream ? WindowsEndpointRoute.CapturePhysical(IPAddress.Parse(connection.Address)) :
+                tunnel || secureDnsSettings != null ? WindowsEndpointRoute.Capture(IPAddress.Parse(connection.Address)) : null;
             var session = Guid.NewGuid(); string sessions = Path.Combine(journal, "CoreSessions"); GuardMachineJournalSecurity.PrepareDirectory(sessions);
             string candidateScope = Path.Combine(sessions, session.ToString("N")); if (Directory.Exists(candidateScope) || File.Exists(candidateScope)) throw new IOException("Session collision.");
             GuardMachineJournalSecurity.PrepareDirectory(candidateScope); scope = candidateScope;

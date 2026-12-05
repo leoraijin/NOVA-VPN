@@ -76,6 +76,7 @@ internal static class GuardRecoveryEntry
                     throw new InvalidDataException("Per-app protection belongs to a different installation.");
                 store.RemoveVpnOnlyFilters();
                 journal.ClearVpnOnlyAfterRecovery();
+                journal.ClearClaudeHistoryForUninstall();
                 if (store.HasVpnOnlyFilters() || journal.ReadVpnOnly() != null)
                     throw new InvalidDataException("Per-app removal could not be verified.");
             }

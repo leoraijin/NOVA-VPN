@@ -43,7 +43,7 @@ internal interface IGuardClosedRecoveryBackend
     void ReplaceClosed(TrafficGuardPlan plan);
 }
 
-public sealed class GuardFileRecoveryJournal : IGuardRecoveryJournal, IDisposable
+public sealed partial class GuardFileRecoveryJournal : IGuardRecoveryJournal, IDisposable
 {
     private readonly string path;
     private readonly bool machine;
@@ -121,6 +121,20 @@ public sealed class GuardFileRecoveryJournal : IGuardRecoveryJournal, IDisposabl
         string directory = Path.GetDirectoryName(path);
         DemandMachineLease(directory);
         WriteAtomically(Path.Combine(directory, "vpn-only-intent.bin"), "vpn-only-pending-", intent.Encode());
+    }
+
+    internal const string ClaudeExitHistoryName = "claude-exit-history.bin";
+
+    internal void ClearClaudeHistoryForUninstall()
+    {
+        string directory = Path.GetDirectoryName(path);
+        DemandMachineLease(directory);
+        string file = Path.Combine(directory, ClaudeExitHistoryName);
+        CheckFile(file);
+        if (!File.Exists(file)) return;
+        GuardMachineJournalSecurity.Validate(file, false);
+        File.Delete(file);
+        if (File.Exists(file)) throw new IOException("История выходов Claude не была удалена.");
     }
 
     internal void ClearVpnOnlyAfterRecovery()
