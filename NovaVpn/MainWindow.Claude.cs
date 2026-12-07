@@ -375,11 +375,20 @@ public sealed partial class MainWindow
         var profiles = state.Profiles.Where(item => !item.RetiredFromSubscription && Guid.TryParse(item.Id, out _) &&
             String.IsNullOrWhiteSpace(item.RawJson) && String.IsNullOrWhiteSpace(item.EffectivePortableOutboundJson) &&
             item.CorporateProxy?.Enabled != true).ToArray();
-        var serverItems = profiles.Select(profile => new ComboBoxItem { Content = profile.Name, Tag = profile }).ToArray();
+        var nativeProfiles = UniqueCatalogProfiles(state.Profiles.Where(profile => profile != null &&
+            !profile.RetiredFromSubscription && Guid.TryParse(profile.Id, out _) &&
+            profile.Protocol == XrayInterop.Protocol), mode?.Approved?.ProfileId.ToString()).ToArray();
+        var serverItems = profiles.Select(profile => new ComboBoxItem { Content = profile.Name, Tag = profile })
+            .Concat(nativeProfiles.Select(profile =>
+            {
+                bool supported = ClaudeXrayConnection.Supports(profile);
+                return new ComboBoxItem { Content = profile.Name + (supported ? " · Xray" : " · Xray, недоступен для Claude"),
+                    Tag = profile, IsEnabled = supported };
+            })).ToArray();
         var servers = new ComboBox { ItemsSource = serverItems, Margin = new Thickness(0, 6, 0, 6) };
         void SelectServer(VpnProfile profile)
         {
-            servers.SelectedItem = serverItems.FirstOrDefault(item => ReferenceEquals(item.Tag, profile));
+            servers.SelectedItem = serverItems.FirstOrDefault(item => item.IsEnabled && ReferenceEquals(item.Tag, profile));
         }
         servers.Name = "ClaudeServerSelection";
         SelectServer(mode?.Approved != null ? FindClaudeProfile(mode.Approved.ProfileId) : SelectedProfile());
@@ -606,7 +615,7 @@ public sealed partial class MainWindow
             addApplication.IsEnabled = otherApps.SelectedItem != null;
             remove.IsEnabled = protectedPaths.SelectedItem is string;
             apply.Content = applying ? "Применяем…" : "Применить настройки";
-            apply.IsEnabled = !applying && available && servers.SelectedItem != null &&
+            apply.IsEnabled = !applying && available && (servers.SelectedItem as ComboBoxItem)?.IsEnabled == true &&
                 AppsPresent(pathList) && (ipv4.IsChecked == true || ipv6.IsChecked == true);
             applyHint.Text = applying ? "Проверяем сервер и выходной IP." :
                 !available ? "После ответа службы защиты кнопка станет доступна." :

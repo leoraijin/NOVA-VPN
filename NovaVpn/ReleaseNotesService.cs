@@ -21,6 +21,9 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 31),
+            "Импортированные серверы сразу видны сверху вкладки «Серверы». Повторный импорт Xray открывает сохранённые профили без создания копий.",
+            "В режиме Claude можно выбрать совместимый Xray VLESS-сервер с Finalmask или дополнительным шифрованием."),
         new ReleaseNoteEntry(new Version(2, 6, 30),
             "В режиме Claude появилась заметная кнопка «Применить настройки» и автоматический поиск установленного Claude.",
             "Сайт в браузере настраивается отдельно и по желанию."),

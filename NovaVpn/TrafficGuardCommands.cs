@@ -8,7 +8,7 @@ using System.Text;
 
 namespace NovaVpn;
 
-public enum GuardCoreKind : byte { SingBox = 1, Reality = 2 }
+public enum GuardCoreKind : byte { SingBox = 1, Reality = 2, Xray = 3 }
 public sealed class GuardControlEndpoint
 {
     public GuardCoreKind Core;
@@ -57,7 +57,7 @@ public static class GuardControlPayload
                 writer.Write((ushort)list.Count);
                 foreach (var endpoint in list)
                 {
-                    if (endpoint == null || !Enum.IsDefined(typeof(GuardCoreKind), endpoint.Core) || !IPAddress.TryParse(endpoint.Address, out var ip) || endpoint.Port < 1 || endpoint.Port > 65535 || endpoint.Network != "tcp" && endpoint.Network != "udp") throw new FormatException("Invalid core endpoint.");
+                    if (endpoint == null || (endpoint.Core != GuardCoreKind.SingBox && endpoint.Core != GuardCoreKind.Reality) || !IPAddress.TryParse(endpoint.Address, out var ip) || endpoint.Port < 1 || endpoint.Port > 65535 || endpoint.Network != "tcp" && endpoint.Network != "udp") throw new FormatException("Invalid core endpoint.");
                     if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && ip.ScopeId != 0) throw new FormatException("Scoped core endpoints require an interface constraint.");
                     byte[] address = ip.GetAddressBytes(); writer.Write((byte)endpoint.Core); writer.Write((byte)address.Length); writer.Write(address); writer.Write((ushort)endpoint.Port); writer.Write((byte)(endpoint.Network == "tcp" ? 6 : 17));
                 }
@@ -77,7 +77,7 @@ public static class GuardControlPayload
                 int count = reader.ReadUInt16(); if (count > 256) throw new FormatException("Too many core endpoints.");
                 for (int i = 0; i < count; i++)
                 {
-                    var core = (GuardCoreKind)reader.ReadByte(); if (!Enum.IsDefined(typeof(GuardCoreKind), core)) throw new FormatException("Unknown protected core.");
+                    var core = (GuardCoreKind)reader.ReadByte(); if (core != GuardCoreKind.SingBox && core != GuardCoreKind.Reality) throw new FormatException("Unknown protected core.");
                     int size = reader.ReadByte(); if (size != 4 && size != 16) throw new FormatException("Invalid core address size.");
                     byte[] address = reader.ReadBytes(size); if (address.Length != size) throw new EndOfStreamException();
                     int port = reader.ReadUInt16(), network = reader.ReadByte(); if (port == 0 || network != 6 && network != 17) throw new FormatException("Invalid core protocol or port.");

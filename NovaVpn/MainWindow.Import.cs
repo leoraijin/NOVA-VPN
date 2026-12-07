@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -12,6 +13,28 @@ namespace NovaVpn;
 
 public sealed partial class MainWindow
 {
+    private readonly HashSet<string> recentImportIds = new HashSet<string>(StringComparer.Ordinal);
+    private bool scrollToImportedServers;
+
+    private void ShowImportedServers(IEnumerable<string> profileIds)
+    {
+        recentImportIds.Clear();
+        recentImportIds.UnionWith(profileIds);
+        serverFavoritesOnly = false;
+        serverSearch = "";
+        scrollToImportedServers = true;
+        Navigate("servers");
+    }
+
+    private VpnProfile FindManualImportMatch(VpnProfile profile)
+    {
+        bool nativeXray = profile.Protocol == XrayInterop.Protocol;
+        string key = nativeXray || profile.Source?.StartsWith("nova-server:", StringComparison.Ordinal) == true
+            ? SubscriptionManager.ConfigKey(profile) : null;
+        return state.Profiles.FirstOrDefault(saved => saved != null && !saved.RetiredFromSubscription &&
+            (!string.IsNullOrWhiteSpace(saved.Source) && string.Equals(saved.Source, profile.Source, StringComparison.Ordinal) ||
+             key != null && (!nativeXray || string.IsNullOrWhiteSpace(saved.SubscriptionUrl)) && SubscriptionManager.ConfigKey(saved) == key));
+    }
     private async Task ReviewAndApplyImportAsync(string input)
     {
         if (snapshotMode || closing) return;
@@ -33,6 +56,7 @@ public sealed partial class MainWindow
         if (configuredFallbackBusy) { Toast("Импорт отложен: выполняется резервное подключение.", Warning); return; }
         Mouse.OverrideCursor = null;
         int added; bool saved = false;
+        IEnumerable<string> displayIds;
         if (imported.IsSubscription)
         {
             if (!CanReviewSubscriptions() || collectionEditorBusy) return;
@@ -44,6 +68,7 @@ public sealed partial class MainWindow
             if (!canCommit()) return;
             var commit = SubscriptionCommitPlan.Prepare(state, plan, active, owners);
             commit.Apply(state, canCommit, StateStore.Save); added = plan.Added; saved = true;
+            displayIds = plan.Imported.Profiles.Select(p => p.Id).ToArray();
         }
         else
         {
@@ -72,9 +97,18 @@ public sealed partial class MainWindow
                 added = merged; saved = true;
             }
             else added = MergeImportedProfiles(preview.Accepted);
+            displayIds = preview.Accepted.Profiles.Where(p => p != null)
+                .Select(p => FindManualImportMatch(p) ?? state.Profiles.FirstOrDefault(savedProfile => savedProfile?.Id == p.Id))
+                .Where(p => p != null).Select(p => p.Id).ToArray();
         }
-        if (!saved) StateStore.Save(state); await ReconcileWorkloadsAsync(); Navigate("servers"); NotifySubscriptionQuota(); SyncSubscriptionTimer();
-        Toast(imported.IsSubscription&&imported.Warnings.Count>0 ? "Подписка импортирована частично. Прежние серверы сохранены." : "Добавлено новых серверов: " + added, imported.IsSubscription&&imported.Warnings.Count>0 ? Warning : Green);
+        if (!saved) StateStore.Save(state);
+        await ReconcileWorkloadsAsync();
+        if (closing || !ReferenceEquals(openedImportState, state)) return;
+        ShowImportedServers(displayIds);
+        NotifySubscriptionQuota(); SyncSubscriptionTimer();
+        bool partial = imported.IsSubscription && imported.Warnings.Count > 0;
+        Toast(partial ? "Подписка импортирована частично. Прежние серверы сохранены." :
+            added == 0 ? "Эти серверы уже в каталоге." : "Добавлено новых серверов: " + added, partial ? Warning : Green);
     }
 
     private bool CanChangeMigratedRouting() => !snapshotMode && !closing && core.Status == CoreStatus.Disconnected && !configuredFallbackBusy && !profileSwitchInProgress && gamingSession == null && state.Zapret?.RoutingChangesApplied != true;

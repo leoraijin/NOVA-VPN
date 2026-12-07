@@ -58,7 +58,9 @@ internal sealed class GuardOwnedCoreSession : IDisposable
         foreach (string path in new[] { root, journal, sessions, scope }) GuardMachineJournalSecurity.Validate(path, true);
         string configuration = Path.Combine(scope, "config.json"); GuardMachineJournalSecurity.Validate(configuration, false);
         string coreDirectory = Path.Combine(TrafficGuardServiceIdentity.InstallRoot, "core");
-        string image = Path.Combine(coreDirectory, kind == GuardCoreKind.SingBox ? "sing-box.exe" : "reality-client.exe");
+        string executable = kind == GuardCoreKind.Xray ? "xray.exe" :
+            kind == GuardCoreKind.SingBox ? "sing-box.exe" : "reality-client.exe";
+        string image = Path.Combine(coreDirectory, executable);
         TrafficGuardServiceIdentity.ValidateProtected(coreDirectory, false); TrafficGuardServiceIdentity.ValidateProtected(image, false);
         FileStream configLease = null, executableLease = null; GuardOwnedCoreSession result = null;
         try
@@ -69,8 +71,10 @@ internal sealed class GuardOwnedCoreSession : IDisposable
             executableLease = new FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read);
             result = new GuardOwnedCoreSession(session, kind, image, hash) { configurationLease = configLease, imageLease = executableLease };
             configLease = executableLease = null;
-            var engine = kind == GuardCoreKind.SingBox ? VpnEngine.SingBox : VpnEngine.Reality;
-            result.process = tunnelLease==null ? GuardOwnedProcess.CreateSuspended(image, VpnEngines.RunArguments(engine, configuration), coreDirectory) : GuardOwnedProcess.CreateSuspendedWithLease(image,VpnEngines.RunArguments(engine,configuration),coreDirectory,tunnelLease);
+            string arguments = kind == GuardCoreKind.Xray ? "run -config " + AppUpdateService.QuoteWindowsArgument(configuration) :
+                VpnEngines.RunArguments(kind == GuardCoreKind.SingBox ? VpnEngine.SingBox : VpnEngine.Reality, configuration);
+            result.process = tunnelLease == null ? GuardOwnedProcess.CreateSuspended(image, arguments, coreDirectory) :
+                GuardOwnedProcess.CreateSuspendedWithLease(image, arguments, coreDirectory, tunnelLease);
             result.Inspect(); // Image/job/creation/token verified before user-mode core code runs.
             return result;
         }

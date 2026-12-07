@@ -39,7 +39,7 @@ internal sealed partial class VpnOnlyProtection
             if (selection.Length == 0) throw new ArgumentException("Выберите хотя бы одну программу.");
             if (profileId == Guid.Empty || connection == null || !ipv4 && !ipv6)
                 throw new ArgumentException("Выберите VPN-сервер и семейство выходного IP.");
-            connection.RenderVpnOnlyTunnel(49151, "validation", "validation", Guid.NewGuid(), "validation", dns, false);
+            connection.RenderClaudeProxy(49151, "validation", "validation", "validation", dns);
 
             if (claudeSession == null) claudeSession = new ClaudeProtectedSession(owner, journal, filters);
             bool applicationsChanged = intent?.IsClaude != true || intent.Phase != VpnOnlyPhase.Armed ||

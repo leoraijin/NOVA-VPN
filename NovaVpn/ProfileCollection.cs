@@ -20,7 +20,7 @@ public sealed class ProfileCollection
 
 public static class ProfileCollectionService
 {
-    public static readonly string[] SupportedProtocols = { "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "sing-box" };
+    public static readonly string[] SupportedProtocols = { "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic", "sing-box", XrayInterop.Protocol };
     public static string Country(string value)
     {
         string code = (value ?? "").Trim().ToUpperInvariant();

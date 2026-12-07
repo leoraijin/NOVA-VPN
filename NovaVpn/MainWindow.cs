@@ -770,6 +770,11 @@ public sealed partial class MainWindow : Window
 		bool pageChanged = page != currentPage;
 		ScrollViewer previousScroll = FindVisualChild<ScrollViewer>(contentHost);
 		if (previousScroll != null) scrollPositions[currentPage] = previousScroll.VerticalOffset;
+        if (page == "servers" && scrollToImportedServers)
+        {
+            scrollPositions[page] = 0;
+            scrollToImportedServers = false;
+        }
 		currentPage = page;
 		SyncMapHealthTimer();
 		foreach (KeyValuePair<string, NavItem> navItem in navItems)
@@ -1206,6 +1211,16 @@ public sealed partial class MainWindow : Window
 
     private async Task ChooseProfileRoleAsync(VpnProfile profile)
     {
+        if (profile?.Protocol == XrayInterop.Protocol)
+        {
+            if (state.Routing?.MultiServer != null || core.Engine != VpnEngine.SingBox)
+            {
+                Toast("Для этого сервера Xray выберите sing-box и режим одного VPN.", Warning);
+                return;
+            }
+            await SelectProfileAsync(profile);
+            return;
+        }
         if (state.Routing?.MultiServer == null && !DualVpnEnabled)
         {
             await SelectProfileAsync(profile);
@@ -1266,6 +1281,13 @@ public sealed partial class MainWindow : Window
     private void AddVpnRoleMenuItems(ContextMenu menu, VpnProfile profile)
     {
         var assignments = state.Routing?.MultiServer;
+        if (profile?.Protocol == XrayInterop.Protocol)
+        {
+            var single = new MenuItem { Header = "Использовать в обычном VPN" };
+            single.Click += async delegate { await ChooseProfileRoleAsync(profile); };
+            menu.Items.Add(single);
+            return;
+        }
         if (assignments == null && !DualVpnEnabled) return;
         var primary = SelectedProfile();
         string primaryId = assignments?.DefaultProfileId ?? primary?.Id;
@@ -2458,6 +2480,17 @@ public sealed partial class MainWindow : Window
     private string serverSearch = "";
     private bool serverFavoritesOnly;
     private bool serverSortByLatency;
+
+    private IEnumerable<VpnProfile> UniqueCatalogProfiles(IEnumerable<VpnProfile> profiles, string preferredId = null)
+    {
+        var groups = profiles.GroupBy(p => p.Protocol == XrayInterop.Protocol && string.IsNullOrWhiteSpace(p.SubscriptionUrl)
+            ? (Key: SubscriptionManager.ConfigKey(p), Name: p.Name)
+            : (Key: p.Id, Name: (string)null));
+        string selected = SelectedProfile()?.Id;
+        return groups.Select(group => group.OrderByDescending(p => p.Id == preferredId)
+            .ThenByDescending(p => p.Id == core.ActiveProfileId)
+            .ThenByDescending(p => p.Id == selected).ThenByDescending(p => p.IsFavorite).First());
+    }
 	private UIElement BuildServersPage()
 	{
 		Grid grid = new Grid();
@@ -2572,7 +2605,8 @@ public sealed partial class MainWindow : Window
         }
         // Fit the action grid to the actual page width, including DPI and enlarged text.
         grid.SizeChanged += delegate { actions.Width = Math.Min(620, Math.Max(1, grid.ActualWidth - (responsiveMode == "Wide" && state.Visual.TextScale <= 1.15 ? 210 : 0))); };
-		grid.Children.Add(PageHeader("Серверы", state.Profiles.Count + " профилей · " + state.Profiles.Count(p => p.IsFavorite) + " избранных", actions, null));
+        var displayProfiles = UniqueCatalogProfiles(state.Profiles.Where(p => p != null && !p.RetiredFromSubscription)).ToArray();
+		grid.Children.Add(PageHeader("Серверы", displayProfiles.Length + " профилей · " + displayProfiles.Count(p => p.IsFavorite) + " избранных", actions, null));
         var catalog = new ServerCatalogList(ServerCard, viewer => TouchScrollViewer(viewer)) { Name = "ServerCatalogList" };
         var scrollFactory = new FrameworkElementFactory(typeof(ScrollViewer), "CatalogScroll");
         scrollFactory.SetValue(ScrollViewer.CanContentScrollProperty, true);
@@ -2591,6 +2625,15 @@ public sealed partial class MainWindow : Window
             header.Children.Add(CollectionBar());
             RenderSubscriptionCards(header);
             var rows = new List<object> { header };
+            var recent = UniqueCatalogProfiles(state.Profiles.Where(p => p != null && !p.RetiredFromSubscription && recentImportIds.Contains(p.Id))).ToArray();
+            if (recent.Length > 0 && !serverFavoritesOnly && string.IsNullOrWhiteSpace(serverSearch))
+            {
+                var importedTitle = SectionTitle("Недавний импорт · " + recent.Length);
+                importedTitle.Name = "RecentServerImports";
+                rows.Add(importedTitle);
+                rows.AddRange(recent);
+            }
+            else recent = Array.Empty<VpnProfile>();
             if (state.Profiles.Count == 0)
             {
                 var empty = EmptyState("servers", "Здесь появятся ваши серверы", "Вставьте одиночный VPN-ключ или ссылку на подписку.");
@@ -2599,14 +2642,18 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                var visible = CollectionCandidates().Where(p =>
+                var recentManualXray = new HashSet<(string, string)>(recent.Where(p => p.Protocol == XrayInterop.Protocol && string.IsNullOrWhiteSpace(p.SubscriptionUrl))
+                    .Select(p => (SubscriptionManager.ConfigKey(p), p.Name)));
+                var visible = UniqueCatalogProfiles(CollectionCandidates().Where(p =>
                     (!serverFavoritesOnly || p.IsFavorite) &&
                     (string.IsNullOrWhiteSpace(serverSearch) ||
                      (p.Name ?? "").IndexOf(serverSearch, StringComparison.OrdinalIgnoreCase) >= 0 ||
-                     (p.Endpoint ?? "").IndexOf(serverSearch, StringComparison.OrdinalIgnoreCase) >= 0)).ToList();
-                if (visible.Count == 0)
+                     (p.Endpoint ?? "").IndexOf(serverSearch, StringComparison.OrdinalIgnoreCase) >= 0)))
+                    .Where(p => !recent.Contains(p) && (p.Protocol != XrayInterop.Protocol || !string.IsNullOrWhiteSpace(p.SubscriptionUrl) ||
+                        !recentManualXray.Contains((SubscriptionManager.ConfigKey(p), p.Name)))).ToList();
+                if (visible.Count == 0 && recent.Length == 0)
                     rows.Add(EmptyState("servers", "Серверы не найдены", "Измените поисковый запрос или фильтр избранного."));
-                var groups = visible.GroupBy(ServerGroupingService.CountryLabel)
+                var groups = visible.GroupBy(p => p.Protocol == XrayInterop.Protocol ? "Xray" : ServerGroupingService.CountryLabel(p))
                     .OrderBy(group => group.Key == "Другие" ? 1 : 0).ThenBy(group => group.Key);
                 foreach (var group in groups)
                 {
@@ -2741,6 +2788,13 @@ public sealed partial class MainWindow : Window
 		endpointLine.Children.Add(serverEndpoint);
 		TextBlock protocolInline = T("  ·  " + profile.ProtocolLabel, 9.0, AccentLight, FontWeights.SemiBold); endpointLine.Children.Add(protocolInline);
 		stackPanel2.Children.Add(endpointLine);
+        if (profile.Protocol == XrayInterop.Protocol)
+        {
+            var support = T("Обычный VPN · sing-box", 10, Muted);
+            support.ToolTip = "Этот профиль Xray использует отдельное ядро. Он доступен в режиме одного VPN.";
+            support.TextWrapping = TextWrapping.Wrap;
+            stackPanel2.Children.Add(support);
+        }
 		TextBlock provider = T(ServerGroupingService.ProviderLabel(profile), 8.5, C("#6F788A"));
 		provider.ToolTip = "Источник профиля";
 		if (!compact && !string.Equals(ServerGroupingService.ProviderLabel(profile), profile.Server, StringComparison.OrdinalIgnoreCase)) stackPanel2.Children.Add(provider);
@@ -4718,9 +4772,7 @@ public sealed partial class MainWindow : Window
 		foreach (VpnProfile profile in importResult.Profiles)
 		{
 			if (profile == null) continue;
-			VpnProfile existing = state.Profiles.FirstOrDefault(x => x != null && !string.IsNullOrWhiteSpace(x.Source) && string.Equals(x.Source, profile.Source, StringComparison.Ordinal));
-            if (existing == null && profile.Source?.StartsWith("nova-server:", StringComparison.Ordinal) == true)
-                existing = state.Profiles.FirstOrDefault(x => x != null && SubscriptionManager.ConfigKey(x) == SubscriptionManager.ConfigKey(profile));
+			VpnProfile existing = FindManualImportMatch(profile);
 			if (existing == null)
 			{
 				state.Profiles.Add(profile);

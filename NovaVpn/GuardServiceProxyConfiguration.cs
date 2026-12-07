@@ -17,10 +17,16 @@ namespace NovaVpn;
 internal sealed class GuardServiceConnection
 {
     readonly VpnProfile snapshot;
+    readonly ClaudeXrayConnection claudeXray;
+    internal bool IsClaudeXray => claudeXray != null;
     internal string Address => snapshot.Server;
     internal int Port => snapshot.Port;
     internal string Network => snapshot.Protocol == "hysteria2" || snapshot.Protocol == "tuic" ? "udp" : "tcp";
-    private GuardServiceConnection(VpnProfile snapshot) { this.snapshot = snapshot; }
+    private GuardServiceConnection(VpnProfile snapshot, ClaudeXrayConnection claudeXray = null)
+    {
+        this.snapshot = snapshot;
+        this.claudeXray = claudeXray;
+    }
     static string Text(string value, int max, bool controls = false)
     {
         value = value ?? "";
@@ -48,13 +54,9 @@ internal sealed class GuardServiceConnection
         if (source == null) throw new ArgumentNullException(nameof(source));
         if (!string.IsNullOrWhiteSpace(source.RawJson) || !string.IsNullOrWhiteSpace(source.EffectivePortableOutboundJson) || source.CorporateProxy?.Enabled == true || source.HasMissingCorporateBase) throw new NotSupportedException("Privileged connections require typed parameters, not saved JSON or proxy chains.");
         source = new VpnProfile { Protocol = source.Protocol, Server = source.Server, Port = source.Port, UserId = source.UserId, Password = source.Password, Method = source.Method, Transport = source.Transport, Security = source.Security, Flow = source.Flow, Sni = source.Sni, Host = source.Host, Path = source.Path, PublicKey = source.PublicKey, ShortId = source.ShortId, Fingerprint = source.Fingerprint, Obfs = source.Obfs, ObfsPassword = source.ObfsPassword };
-        address = Text(address, 128);
+        var ip = ExactEndpoint(address, source.Port);
         string protocol = Text(source.Protocol, 32).ToLowerInvariant();
         if (!new[] { "vless", "vmess", "trojan", "shadowsocks", "hysteria2", "tuic" }.Contains(protocol)) throw new NotSupportedException("Unsupported typed service protocol.");
-        if (!IPAddress.TryParse(address, out var ip)) throw new FormatException("A resolved numeric endpoint is required.");
-        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
-        byte[] bytes = ip.GetAddressBytes();
-        if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.Broadcast) || ip.IsIPv6Multicast || bytes.Length == 4 && bytes[0] >= 224 || bytes.Length == 16 && ip.ScopeId != 0 || source.Port < 1 || source.Port > 65535) throw new FormatException("Invalid exact endpoint.");
         string transport = Text(source.Transport, 32).ToLowerInvariant();
         bool datagram = protocol == "hysteria2" || protocol == "tuic";
         if (datagram)
@@ -89,8 +91,40 @@ internal sealed class GuardServiceConnection
         var snapshot = new VpnProfile { Protocol = protocol, Server = ip.ToString(), Port = source.Port, UserId = id, Password = password, Method = method, Transport = transport, Security = security, Flow = flow, Sni = sni, Host = host, Path = path, PublicKey = key, ShortId = shortId, Fingerprint = fingerprint, Obfs = obfs, ObfsPassword = obfsPassword };
         return new GuardServiceConnection(snapshot);
     }
+    private static IPAddress ExactEndpoint(string address, int port)
+    {
+        if (!IPAddress.TryParse(Text(address, 128), out var ip)) throw new FormatException("A resolved numeric endpoint is required.");
+        if (ip.IsIPv4MappedToIPv6) ip = ip.MapToIPv4();
+        byte[] bytes = ip.GetAddressBytes();
+        if (ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any) || ip.Equals(IPAddress.Broadcast) || ip.IsIPv6Multicast ||
+            bytes.Length == 4 && bytes[0] >= 224 || bytes.Length == 16 && ip.ScopeId != 0 || port < 1 || port > 65535)
+            throw new FormatException("Invalid exact endpoint.");
+        return ip;
+    }
+
+    internal static GuardServiceConnection FromClaudeXray(string host, int port, string raw, string address)
+    {
+        var ip = ExactEndpoint(address, port);
+        var native = ClaudeXrayConnection.Parse(raw, host, port);
+        return new GuardServiceConnection(new VpnProfile { Server = ip.ToString(), Port = port }, native);
+    }
+
+    internal string RenderClaudeProxy(int port, string user, string password, string upstreamInterface, RoutingSettings settings)
+    {
+        if (!IsClaudeXray)
+            return RenderVpnOnlyTunnel(port, user, password, Guid.Empty, upstreamInterface, settings, false);
+        if (String.IsNullOrWhiteSpace(upstreamInterface) || upstreamInterface.Length > 256 || upstreamInterface.Any(Char.IsControl) ||
+            port < 1 || port > 65535 || String.IsNullOrEmpty(user) || String.IsNullOrEmpty(password))
+            throw new ArgumentException("Для прокси Claude требуется сетевой интерфейс и локальная авторизация.");
+        // ClaudeProxySession resolves protected names over its authenticated relay.
+        if (settings?.DnsMode != "Secure" || settings.DnsProvider != "Cloudflare")
+            throw new NotSupportedException("Для профилей Xray в режиме Claude требуется защищённый DNS.");
+        return claudeXray.Render(Address, Port, port, user, password, upstreamInterface);
+    }
+
     internal string Render(int port, string user, string password)
     {
+        if (IsClaudeXray) throw new NotSupportedException("Этот профиль Xray предназначен для защищённого прокси Claude.");
         if (port < 1 || port > 65535 || string.IsNullOrEmpty(user) || string.IsNullOrEmpty(password)) throw new ArgumentException("Private loopback credentials required.");
         return ConfigBuilder.BuildProbe(snapshot, port, user, password);
     }
@@ -212,7 +246,7 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
     internal GuardTunnelIntent Tunnel { get; }
     internal WindowsEndpointRoute UpstreamRoute { get; }
     internal MachineTunnelLease TunnelLease { get { lock(sync){if(disposed)throw new ObjectDisposedException(nameof(GuardServiceProxyConfiguration));return tunnelLease;} } }
-    internal GuardCoreKind Kind => GuardCoreKind.SingBox;
+    internal GuardCoreKind Kind => connection.IsClaudeXray ? GuardCoreKind.Xray : GuardCoreKind.SingBox;
     private GuardServiceProxyConfiguration(string scope, GuardOwnerPolicy owner, GuardServiceConnection connection, Guid session, string hash, int port, string user, string password, FileStream configLease, FileStream ownerLease, Process creator, GuardTunnelIntent tunnel, MachineTunnelLease tunnelLease,WindowsEndpointRoute upstreamRoute)
     {
         this.scope = scope; this.owner = owner.OwnerSid; installation = owner.InstallationId; this.connection = connection;
@@ -307,8 +341,9 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
             int port; var socket = new TcpListener(IPAddress.Loopback, 0);
             try { socket.Start(); port = ((IPEndPoint)socket.LocalEndpoint).Port; } finally { socket.Stop(); }
             string user = Secret(), password = Secret(), configuration = Path.Combine(scope, "config.json");
-            string json=connection.Render(port,user,password);GuardTunnelIntent intent=null;
-            if(tunnel)
+            string json;
+            GuardTunnelIntent intent = null;
+            if (tunnel)
             {
                 string generated = secureDnsSettings == null
                     ? connection.RenderBoundTunnel(port, user, password, session, upstream)
@@ -317,11 +352,17 @@ internal sealed class GuardServiceProxyConfiguration : IDisposable
                 var managed = TunnelNetworkPreflight.PrepareManaged(generated, TunnelNetworkPreflight.Capture(), true);
                 json=managed.Json;intent=GuardTunnelIntent.Capture(session,managed.Addresses);
             }
+            else if (physicalUpstream)
+            {
+                json = connection.RenderClaudeProxy(port, user, password, upstream.InterfaceName, secureDnsSettings);
+                upstream.DemandBeforeLaunch();
+            }
             else if (secureDnsSettings != null)
             {
                 json = connection.RenderVpnOnlyTunnel(port, user, password, session, upstream.InterfaceName, secureDnsSettings, false);
                 upstream.DemandBeforeLaunch();
             }
+            else json = connection.Render(port, user, password);
             byte[] bytes = Encoding.UTF8.GetBytes(json);
             string hash; using (var sha = SHA256.Create()) hash = Convert.ToBase64String(sha.ComputeHash(bytes));
             using (var file = GuardMachineJournalSecurity.Open(configuration, FileMode.CreateNew, FileShare.None, FileOptions.WriteThrough)) { file.Write(bytes, 0, bytes.Length); file.Flush(true); }

@@ -32,6 +32,45 @@ try {
  $merge=$a.GetType('NovaVpn.MainWindow').GetMethod('MergeImportedProfiles',$flags)
  Assert ($merge.Invoke($window,@($result)) -eq 0) 'reimport must not duplicate existing configs'
  Assert ($s.Profiles.Count -eq 2 -and $s.Routing.DirectDomains.Contains('route-must-not-travel.example')) 'routes and profiles must survive reimport'
+
+ $source = @{ outbounds = @(1..3 | ForEach-Object {
+     @{ tag="Fixture Xray $_"; protocol='vless'; settings=@{vnext=@(@{address="fixture$_.example";port=443;users=@(@{id='00000000-0000-4000-8000-000000000001';encryption='none'})})}
+        streamSettings=@{network='tcp';security='none';finalmask=@{tcp=@()}} }
+ }) } | ConvertTo-Json -Depth 14 -Compress
+ $first = [NovaVpn.LinkParser]::ImportDetailedAsync($source).GetAwaiter().GetResult()
+ $second = [NovaVpn.LinkParser]::ImportDetailedAsync($source).GetAwaiter().GetResult()
+ Assert ($merge.Invoke($window,@($first)) -eq 3) 'the initial Xray import must add three profiles'
+ Assert ($merge.Invoke($window,@($second)) -eq 0) 'a second Xray import must not create copies'
+ $s.Profiles.Add($second.Profiles[0]) # Existing copy written by older clients.
+ $type = $window.GetType()
+ $collection = [NovaVpn.ProfileCollection]::new()
+ $collection.ProfileIds.Add($p.Id)
+ $s.ProfileCollections.Add($collection)
+ $s.ActiveProfileCollectionId = $collection.Id
+ $type.GetField('serverSearch',$flags).SetValue($window,'no-match')
+ $type.GetField('serverFavoritesOnly',$flags).SetValue($window,$true)
+ $ids = [string[]]@($first.Profiles | ForEach-Object Id)
+ $type.GetMethod('ShowImportedServers',$flags).Invoke($window,[object[]]@(,$ids)) | Out-Null
+ function FindNamed($element,[string]$name) {
+     if ($element.Name -eq $name) { return ,$element }
+     foreach ($child in [Windows.LogicalTreeHelper]::GetChildren($element)) {
+         if ($child -is [Windows.DependencyObject]) {
+             $found = FindNamed $child $name
+             if ($null -ne $found) { return ,$found }
+         }
+     }
+ }
+ $page = $type.GetMethod('BuildServersPage',$flags).Invoke($window,@())
+ $catalog = FindNamed $page 'ServerCatalogList'
+ $shown = @($catalog.ItemsSource | Where-Object { $_ -is [NovaVpn.VpnProfile] -and $_.Protocol -eq 'xray' })
+ Assert ($shown.Count -eq 3) 'all imported Xray profiles must be visible even outside the active collection'
+ Assert ($s.ActiveProfileCollectionId -eq $collection.Id -and $s.Profiles.Count -eq 6) 'showing results must retain saved profiles and collection policy'
+ $editor = $type.GetMethod('CreateClaudeEditor',$flags).Invoke($window,[object[]]@($window,$false,$null))
+ $picker = FindNamed $editor 'ClaudeServerSelection'
+ $nativeChoices = @($picker.Items | Where-Object { $_.Tag.Protocol -eq 'xray' })
+ Assert ($nativeChoices.Count -eq 3 -and @($nativeChoices | Where-Object IsEnabled).Count -eq 3) 'all compatible Xray servers must be selectable for Claude'
+ $picker.SelectedItem = $nativeChoices[2]
+ Assert ($picker.SelectedItem.Tag.Id -eq $nativeChoices[2].Tag.Id) 'the chosen Xray profile must remain selected in the editor'
 }finally {$window.Close();$app.Shutdown()}
 Remove-Item -LiteralPath $path
-'PASS: server-only export, XHTTP/full JSON round trip, no source mutation, duplicate merge and routes preserved.'
+'PASS: server export, duplicate-free Xray import, recent catalog and selectable Claude Xray profiles.'

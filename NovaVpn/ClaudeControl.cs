@@ -31,9 +31,10 @@ internal static class ClaudeControl
         CancellationToken token, IEnumerable<string> applications = null, VpnProfile profile = null,
         string endpoint = null, RoutingSettings dns = null, bool ipv4 = true, bool ipv6 = false, ClaudeExitPin pin = null)
     {
+        bool nativeXray = command == ClaudeCommand.Select && profile?.Protocol == XrayInterop.Protocol;
         byte[] body = VpnOnlyControl.Encode(writer =>
         {
-            writer.Write((byte)2);
+            writer.Write(nativeXray ? (byte)3 : (byte)2);
             writer.Write((byte)command);
             if (command == ClaudeCommand.Status) return;
             if (current == null) throw new InvalidOperationException("Сначала получите состояние TrafficGuard.");
@@ -48,7 +49,15 @@ internal static class ClaudeControl
                 writer.Write(ipv6);
                 writer.Write(endpoint);
                 VpnOnlyControl.WritePaths(writer, VpnOnlyAppPolicy.NormalizeApplications(applications));
-                VpnOnlyControl.WriteConnection(writer, profile, dns, endpoint);
+                if (nativeXray)
+                {
+                    if (!ClaudeXrayConnection.Supports(profile))
+                        throw new NotSupportedException("Этот Xray-профиль недоступен в режиме Claude.");
+                    writer.Write(profile.Server);
+                    writer.Write(profile.Port);
+                    writer.Write(profile.RawJson);
+                }
+                else VpnOnlyControl.WriteConnection(writer, profile, dns, endpoint);
             }
             if (command == ClaudeCommand.Confirm)
                 ClaudeExitWire.WritePin(writer, pin ?? throw new ArgumentNullException(nameof(pin)));
@@ -159,8 +168,10 @@ internal sealed class ClaudeControlDispatcher
 
     private Action Parse(BinaryReader reader)
     {
-        if (reader.ReadByte() != 2) throw new FormatException("Invalid Claude control protocol version.");
+        byte version = reader.ReadByte();
         var command = (ClaudeCommand)reader.ReadByte();
+        if (version != 2 && (version != 3 || command != ClaudeCommand.Select))
+            throw new FormatException("Invalid Claude control protocol version.");
         if (command == ClaudeCommand.Status) return null;
         var expectedEpoch = new Guid(reader.ReadBytes(16));
         long expectedRevision = reader.ReadInt64();
@@ -173,7 +184,14 @@ internal sealed class ClaudeControlDispatcher
                 bool ipv4 = reader.ReadBoolean(), ipv6 = reader.ReadBoolean();
                 string address = reader.ReadString();
                 var paths = VpnOnlyControl.ReadPaths(reader);
-                var connection = VpnOnlyControl.ReadTypedConnection(reader, address, out var dns);
+                GuardServiceConnection connection;
+                RoutingSettings dns;
+                if (version == 3)
+                {
+                    connection = GuardServiceConnection.FromClaudeXray(reader.ReadString(), reader.ReadInt32(), reader.ReadString(), address);
+                    dns = new RoutingSettings { DnsMode = "Secure", DnsProvider = "Cloudflare" };
+                }
+                else connection = VpnOnlyControl.ReadTypedConnection(reader, address, out dns);
                 return () => protection.SelectClaude(paths, profile, connection, dns, ipv4, ipv6);
             case ClaudeCommand.Confirm:
                 var pin = ClaudeExitWire.ReadPin(reader);

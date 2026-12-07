@@ -133,6 +133,7 @@
     <Compile Include="NovaVpn\ClaudeExitStore.cs" />
     <Compile Include="NovaVpn\ClaudeExitProbe.cs" />
     <Compile Include="NovaVpn\ClaudeProxySession.cs" />
+    <Compile Include="NovaVpn\ClaudeXrayConnection.cs" />
     <Compile Include="NovaVpn\ClaudeConnectRequest.cs" />
     <Compile Include="NovaVpn\ClaudeConnectProxy.cs" />
     <Compile Include="NovaVpn\ClaudeClientLauncher.cs" />

@@ -54,7 +54,7 @@ internal sealed class ClaudeProtectedSession : IDisposable
         if (profileId == Guid.Empty || candidate == null || !ipv4 && !ipv6)
             throw new ArgumentException("Выберите сервер и хотя бы одно семейство IP.");
         if (settings == null) throw new ArgumentNullException(nameof(settings));
-        candidate.RenderVpnOnlyTunnel(49151, "validation", "validation", Guid.NewGuid(), "validation", settings, false);
+        candidate.RenderClaudeProxy(49151, "validation", "validation", "validation", settings);
 
         StopCore();
         if (applicationsChanged) CloseListener();
