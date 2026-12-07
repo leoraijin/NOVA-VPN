@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -54,6 +54,7 @@ public static class GamingTests
         var baseProfile = FakeProfile();
         var routing = new RoutingSettings(); routing.BlockDomains.Add("blocked.example"); routing.ProxyProcesses.Add("RustClient.exe");
         var game = new GamingRoute { Game = "Rust", Processes = new[] { "RustClient.exe" }, Profile = FakeProfile() };
+        var before = (Dictionary<string, object>)serializer.DeserializeObject(ConfigBuilder.Build(baseProfile, routing));
         routing.Gaming = game;
         var json = ConfigBuilder.Build(baseProfile, routing);
         var config = (Dictionary<string, object>)serializer.DeserializeObject(json);
@@ -62,7 +63,11 @@ public static class GamingTests
         int ordinary = rules.FindLastIndex(r => r.ContainsKey("process_name"));
         Check(gaming >= 0 && gaming < ordinary, "Gaming route must precede ordinary application routes");
         Check(rules.FindIndex(r => r.ContainsKey("action") && (string)r["action"] == "reject") < gaming, "Blocking must retain priority");
-        Check(((object[])config["outbounds"]).Length == 3, "Gaming must add an independent outbound");
+        string[] Tags(Dictionary<string, object> value) =>
+            ((object[])value["outbounds"]).Cast<Dictionary<string, object>>().Select(o => (string)o["tag"]).ToArray();
+        var expected = Tags(before).Concat(new[] { "nova-game" }).OrderBy(tag => tag, StringComparer.Ordinal);
+        Check(Tags(config).OrderBy(tag => tag, StringComparer.Ordinal).SequenceEqual(expected),
+            "Gaming must add exactly one independent outbound without removing or duplicating existing exits");
         Check(routing.ProxyProcesses.SequenceEqual(new[] { "RustClient.exe" }), "Stored rules mutated");
         Check(RoutingOverlayService.Clone(routing).Gaming == game, "Reconnect lost game route");
         string path = Path.Combine(work, "game-config.json"); File.WriteAllText(path, json, new UTF8Encoding(false));
