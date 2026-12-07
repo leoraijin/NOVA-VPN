@@ -62,7 +62,12 @@ internal static class GameLibraryTests
         var config = (Dictionary<string, object>)serializer.DeserializeObject(ConfigBuilder.Build(baseProfile, effective));
         var rules = ((object[])((Dictionary<string, object>)config["route"])["rules"]).Cast<Dictionary<string, object>>().ToList();
         int index = rules.FindIndex(r => r.TryGetValue("outbound", out object value) && Equals(value, "nova-game"));
-        Check(index >= 0 && rules.Take(index).All(r => new[] { "sniff", "hijack-dns", "reject" }.Contains((string)r["action"])), "Game must override sites and app rules but preserve blocks/DNS");
+        int russian = rules.FindIndex(r => r.TryGetValue("outbound", out object value) && Equals(value, "nova-ru-direct")
+            && r.TryGetValue("domain_suffix", out object suffix) && ((object[])suffix).SequenceEqual(new object[] { ".ru" }));
+        Check(russian >= 0 && russian < index, "Managed .ru direct policy must precede the game route");
+        Check(index >= 0 && rules.Take(index).Where((r, i) => i != russian)
+            .All(r => new[] { "sniff", "hijack-dns", "reject" }.Contains((string)r["action"])),
+            "Game must override ordinary site and app rules while preserving blocks/DNS");
         Check(((object[])rules[index]["process_path"]).Cast<string>().SequenceEqual(game.ExecutablePaths), "Game route not restricted to exact paths");
         Check(!rules[index].ContainsKey("process_name"), "Game routed by broad process name");
         basis.ProxyDomains.Add("edited-during-game.example");
