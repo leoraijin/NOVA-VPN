@@ -36,7 +36,7 @@ public static class ConfigBuilder
 		for (int index = 0; index < probes.Count; index++)
 		{
 			var probe = probes[index];
-			if (probe.Profile == null || probe.Profile.Protocol == "sing-box" || RequiresXrayTransport(probe.Profile) ||
+			if (probe.Profile == null || probe.Profile.Protocol == "sing-box" || probe.Profile.Protocol == XrayInterop.Protocol || RequiresXrayTransport(probe.Profile) ||
 				CorporateProxy.Enabled(probe.Profile))
 				throw new NotSupportedException("Этот профиль требует отдельного процесса проверки.");
 			if (probe.Port < 1 || probe.Port > 65535 || !ports.Add(probe.Port) ||
@@ -226,6 +226,7 @@ public static class ConfigBuilder
 
     private static Dictionary<string, object> BuildProxy(VpnProfile p)
 	{
+        if (p?.Protocol == XrayInterop.Protocol) throw new NotSupportedException("Этот профиль Xray подключается как один основной сервер со стандартным ядром sing-box.");
         if (RequiresXrayTransport(p)) throw new NotSupportedException("Для XHTTP требуется ядро Xray. В Windows-клиенте оно пока не подключено.");
         if(!String.IsNullOrWhiteSpace(p.EffectivePortableOutboundJson)) { var saved=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(p.EffectivePortableOutboundJson);saved["tag"]="proxy";return saved; }
 
@@ -488,7 +489,7 @@ public static class ConfigBuilder
 		return new string[7] { "*.doubleclick.net", "*.googlesyndication.com", "*.googleadservices.com", "*.adnxs.com", "*.adsrvr.org", "*.criteo.com", "*.scorecardresearch.com" };
 	}
 
-	private static Dictionary<string, object> Obj(params object[] pairs)
+	internal static Dictionary<string, object> Obj(params object[] pairs)
 	{
 		Dictionary<string, object> dictionary = new Dictionary<string, object>();
 		for (int i = 0; i + 1 < pairs.Length; i += 2)

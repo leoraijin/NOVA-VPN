@@ -483,7 +483,7 @@ internal sealed class NovaInstaller : Form
     private static void StopInstalledComponents(string target)
     {
         // Stop the owner first: an older client can immediately respawn a killed core.
-        foreach (string relative in new[] { "NOVA VPN.exe", "NOVA Core Host.exe", "core\\sing-box.exe", "core\\reality-client.exe", "zapret\\current\\bin\\winws.exe" })
+        foreach (string relative in new[] { "NOVA VPN.exe", "NOVA Core Host.exe", "core\\sing-box.exe", "core\\reality-client.exe", "core\\xray.exe", "zapret\\current\\bin\\winws.exe" })
             StopInstalledComponent(target, relative);
     }
 

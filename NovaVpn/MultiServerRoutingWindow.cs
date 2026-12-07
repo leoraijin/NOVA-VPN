@@ -336,7 +336,7 @@ public sealed class MultiServerRoutingWindow : Window
   finally { selecting = false; }
  }
  internal static bool Compatible(VpnProfile profile) =>
-  !profile.RetiredFromSubscription && profile.Protocol != "sing-box" && !CorporateProxy.Enabled(profile) && !ConfigBuilder.RequiresXrayTransport(profile);
+  !profile.RetiredFromSubscription && profile.Protocol != "sing-box" && profile.Protocol != XrayInterop.Protocol && !CorporateProxy.Enabled(profile) && !ConfigBuilder.RequiresXrayTransport(profile);
  void Render(){apps.Items.Clear();sites.Items.Clear();secondaryApps.Items.Clear();foreach(var entry in catalog.GroupBy(a=>a.ExecutablePath,StringComparer.OrdinalIgnoreCase).Select(g=>g.First()).OrderBy(a=>a.Name)){var rule=rules.FirstOrDefault(r=>r.ApplicationPath!=null&&ApplicationRoutingService.SamePath(r.ApplicationPath,entry.ExecutablePath));apps.Items.Add(new ListBoxItem{Content=new TextBlock{Text=entry.Name+" — "+Label(rule),TextWrapping=TextWrapping.Wrap},Tag=entry,ToolTip=entry.ExecutablePath,Padding=new Thickness(7)});
   secondaryApps.Items.Add(new ListBoxItem{Content=new TextBlock{Text=entry.Name+" — "+Label(rule),
    TextWrapping=TextWrapping.Wrap},Tag=entry,ToolTip=entry.ExecutablePath,Padding=new Thickness(7)});
@@ -380,7 +380,7 @@ public sealed class MultiServerRoutingWindow : Window
   if(acknowledgement.IsChecked!=true)throw new InvalidOperationException("Подтвердите проверку перехода на новую схему.");
   bool preservingMissing=source.MultiServer!=null&&!source.MultiServer.RequiresRebinding&&primaryId==source.MultiServer.DefaultProfileId&&
    !profiles.Any(p=>p.Id==primaryId&&!p.RetiredFromSubscription);
-  if(!preservingMissing&&!profiles.Any(p=>p.Id==primaryId&&!p.RetiredFromSubscription&&p.Protocol!="sing-box"&&!CorporateProxy.Enabled(p)))throw new InvalidOperationException("Выберите доступный совместимый основной сервер.");
+  if(!preservingMissing&&!profiles.Any(p=>p.Id==primaryId&&!p.RetiredFromSubscription&&p.Protocol!="sing-box"&&p.Protocol!=XrayInterop.Protocol&&!CorporateProxy.Enabled(p)))throw new InvalidOperationException("Выберите доступный совместимый основной сервер.");
   if (unconfirmedApps.Any(rules.Contains)) throw new InvalidOperationException("Укажите путь к .exe для каждого импортированного правила приложения.");
   if(unbound.Any(r=>rules.Contains(r)))throw new InvalidOperationException("Заново назначьте сервер для каждого импортированного правила.");
   if (additionalSlotIds.Values.Any(String.IsNullOrEmpty)) throw new InvalidOperationException("Выберите сервер для каждого дополнительного VPN.");

@@ -30,7 +30,7 @@ public static class FullTransfer {
   var identity=state.SubscriptionIdentities??new IdentityState();identity.Validate();
   var doc=new FullTransferDocument {identity=new IdentityState {identities=identity.identities,bindings=identity.bindings},selectedId=state.SelectedProfileId??"",dark=state.Visual?.DarkMode??false,ipv6=state.Routing?.EnableIpv6??false,directDomains=state.Routing?.DirectDomains??new List<string>(),proxyDomains=state.Routing?.ProxyDomains??new List<string>(),platforms=new Dictionary<string,string>(identity.platforms??new Dictionary<string,string>())};
   var copy=Restore(Snapshot(state));copy.SubscriptionIdentities=new IdentityState();doc.platforms["windows"]=Snapshot(copy);
-  foreach(var p in state.Profiles)doc.profiles.Add(new TransferProfile {id=p.Id,name=p.Name,protocol=p.Protocol,server=p.Server,port=p.Port,outboundJson=p.Protocol=="sing-box"?null:ConfigBuilder.RequiresXrayTransport(p)?XhttpMarker:ConfigBuilder.ExportOutbound(p),fullConfigJson=p.Protocol=="sing-box"?p.RawJson:null,subscriptionUrl=p.SubscriptionUrl,favorite=p.IsFavorite,retiredFromSubscription=p.RetiredFromSubscription});
+  foreach(var p in state.Profiles)doc.profiles.Add(new TransferProfile {id=p.Id,name=p.Name,protocol=p.Protocol,server=p.Server,port=p.Port,outboundJson=p.Protocol=="sing-box"||p.Protocol==XrayInterop.Protocol?null:ConfigBuilder.RequiresXrayTransport(p)?XhttpMarker:ConfigBuilder.ExportOutbound(p),fullConfigJson=p.Protocol=="sing-box"||p.Protocol==XrayInterop.Protocol?p.RawJson:null,subscriptionUrl=p.SubscriptionUrl,favorite=p.IsFavorite,retiredFromSubscription=p.RetiredFromSubscription});
   return IdentityTransfer.Seal(Json().Serialize(doc),password);
  }
  // Older Android copies record availability as subscription/manual ownership.
@@ -120,7 +120,7 @@ public static class FullTransfer {
     portable=ConfigBuilder.ExportBaseOutbound(saved);
     if(Equals((Json().DeserializeObject(portable) as Dictionary<string,object>)?["type"],CorporateProxy.RequiredOutboundType))throw new FormatException("В пакете отсутствуют обязательные исходные параметры корпоративной цепочки.");
    }
-   profiles.Add(new VpnProfile {Id=p.id,Name=p.name,Protocol=String.IsNullOrWhiteSpace(p.fullConfigJson)?p.protocol:"sing-box",Server=p.server,Port=p.port,PortableOutboundJson=portable,RawJson=p.fullConfigJson,SubscriptionUrl=p.subscriptionUrl,IsFavorite=p.favorite || state.Profiles.Any(old=>old.Id==p.id&&old.IsFavorite),CorporateProxy=saved?.CorporateProxy?.Copy(),
+   profiles.Add(new VpnProfile {Id=p.id,Name=p.name,Protocol=String.IsNullOrWhiteSpace(p.fullConfigJson)||p.protocol==XrayInterop.Protocol?p.protocol:"sing-box",Server=p.server,Port=p.port,PortableOutboundJson=portable,RawJson=p.fullConfigJson,SubscriptionUrl=p.subscriptionUrl,IsFavorite=p.favorite || state.Profiles.Any(old=>old.Id==p.id&&old.IsFavorite),CorporateProxy=saved?.CorporateProxy?.Copy(),
     ProviderName=saved?.ProviderName??p.name,UserName=saved!=null&&saved.Name==p.name?saved.UserName:p.name,
     SubscriptionId=saved?.SubscriptionId??"",Source=saved?.Source,FallbackProfileIds=saved?.FallbackProfileIds??new List<string>(),DeclaredCountryCode=saved?.DeclaredCountryCode??"",
     RetiredFromSubscription=p.retiredFromSubscription??saved?.RetiredFromSubscription??foreignRetired.Contains(p.id),

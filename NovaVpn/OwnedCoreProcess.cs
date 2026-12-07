@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
@@ -23,19 +23,20 @@ public sealed class OwnedCoreSpec
     public string PacDescriptorFile;
     public string TunnelLeaseScope;
     public bool RevalidateTunnelNetwork;
+    public string XrayConfig;
 }
 
 // Dedicated host owns a Windows job, not the UI process: browsers/updaters/games never inherit it.
 public static class OwnedCoreProcess
 {
     private static IntPtr job; // Intentionally held until OS process teardown, non-inheritable.
-    public static ProcessStartInfo Wrap(ProcessStartInfo original, string cleanupFile = null, bool control = false, bool eco = false, string pacDescriptorFile = null, string tunnelLeaseScope = null, bool revalidateTunnelNetwork = false)
+    public static ProcessStartInfo Wrap(ProcessStartInfo original, string cleanupFile = null, bool control = false, bool eco = false, string pacDescriptorFile = null, string tunnelLeaseScope = null, bool revalidateTunnelNetwork = false, string xrayConfig = null)
     {
         using (var parent = Process.GetCurrentProcess()) {
             var spec = new OwnedCoreSpec { ParentId = parent.Id, ParentStartTicks = parent.StartTime.ToUniversalTime().Ticks,
                 FileName = Path.GetFullPath(original.FileName), Arguments = original.Arguments,
                 WorkingDirectory = original.WorkingDirectory, CleanupFile = cleanupFile,
-                ControlPipe = control ? CoreResourceClient.Prefix + Guid.NewGuid().ToString("N") : null, EcoMode = eco, PacDescriptorFile = pacDescriptorFile, TunnelLeaseScope = tunnelLeaseScope, RevalidateTunnelNetwork = revalidateTunnelNetwork };
+                ControlPipe = control ? CoreResourceClient.Prefix + Guid.NewGuid().ToString("N") : null, EcoMode = eco, PacDescriptorFile = pacDescriptorFile, TunnelLeaseScope = tunnelLeaseScope, RevalidateTunnelNetwork = revalidateTunnelNetwork, XrayConfig = xrayConfig };
             string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(new JavaScriptSerializer().Serialize(spec)));
             string host = Path.Combine(Path.GetDirectoryName(typeof(OwnedCoreProcess).Assembly.Location), "NOVA Core Host.exe");
             if (!File.Exists(host)) throw new FileNotFoundException("Не найден компонент владения ядром. Переустановите NOVA.", host);
@@ -51,7 +52,7 @@ public static class OwnedCoreProcess
 
     public static int RunHost(string payload)
     {
-        Process parent = null, child = null;
+        Process parent = null, child = null, xray = null;
         OwnedCoreSpec spec = null;
         CoreResourceServer resources = null;
         CorporatePacHostSession pacSession = null;
@@ -71,6 +72,7 @@ public static class OwnedCoreProcess
                 if (Volatile.Read(ref finished) != 0) return;
                 Cleanup(spec.CleanupFile);
                 Cleanup(spec.PacDescriptorFile);
+                Cleanup(spec.XrayConfig);
                 Environment.Exit(1); // Last job handle closes and all native descendants are killed.
             }) { IsBackground = true };
             watcher.Start();
@@ -93,6 +95,25 @@ public static class OwnedCoreProcess
             }
             if (!string.IsNullOrEmpty(spec.PacDescriptorFile))
                 pacSession = CorporatePacHostSession.Start(spec.PacDescriptorFile, spec.CleanupFile);
+            if (spec.XrayConfig != null)
+            {
+                string executable = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "core", "xray.exe");
+                xray = new Process { StartInfo = new ProcessStartInfo(executable, "run -config stdin:") {
+                    WorkingDirectory = Path.GetDirectoryName(executable), UseShellExecute = false, CreateNoWindow = true,
+                    RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true } };
+                xray.OutputDataReceived += (_, __) => { };
+                xray.ErrorDataReceived += (_, __) => { };
+                if (!xray.Start()) throw new IOException("Unable to start Xray worker.");
+                xray.BeginOutputReadLine();
+                xray.BeginErrorReadLine();
+                using (var config = File.OpenRead(spec.XrayConfig)) config.CopyTo(xray.StandardInput.BaseStream);
+                xray.StandardInput.Close();
+                if (xray.WaitForExit(200))
+                {
+                    Console.Error.WriteLine("Не удалось запустить вспомогательное ядро Xray. Код: " + xray.ExitCode);
+                    return 1;
+                }
+            }
             child = new Process { StartInfo = new ProcessStartInfo(spec.FileName, spec.Arguments) {
                 WorkingDirectory = spec.WorkingDirectory, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true,
@@ -108,6 +129,16 @@ public static class OwnedCoreProcess
                 catch (Exception ex) { Console.Error.WriteLine("Core resource control unavailable: " + ex.GetType().Name); }
             }
             var active = child;
+            if (xray != null)
+            {
+                xray.Exited += (_, __) => {
+                    if (Volatile.Read(ref finished) != 0) return;
+                    Console.Error.WriteLine("Вспомогательное ядро Xray завершилось.");
+                    try { if (!active.HasExited) active.Kill(); } catch (InvalidOperationException) { }
+                    catch (System.ComponentModel.Win32Exception) { }
+                };
+                xray.EnableRaisingEvents = true;
+            }
             _ = Task.Run(() => {
                 try {
                     var input = Console.OpenStandardInput(); var output = active.StandardInput.BaseStream;
@@ -126,7 +157,7 @@ public static class OwnedCoreProcess
             try { resources?.Dispose(); } catch (Exception ex) { Console.Error.WriteLine("Core resource control stopped: " + ex.GetType().Name); }
             finally {
                 try { pacSession?.Dispose(); } catch (Exception ex) { Console.Error.WriteLine("Core PAC bridge stopped: " + ex.GetType().Name); }
-                Cleanup(spec?.PacDescriptorFile); Cleanup(spec?.CleanupFile); tunnelLease?.Dispose(); child?.Dispose(); parent?.Dispose(); GC.KeepAlive(job);
+                Cleanup(spec?.PacDescriptorFile); Cleanup(spec?.XrayConfig); Cleanup(spec?.CleanupFile); tunnelLease?.Dispose(); child?.Dispose(); xray?.Dispose(); parent?.Dispose(); GC.KeepAlive(job);
             }
         }
     }

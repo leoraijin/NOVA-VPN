@@ -367,7 +367,9 @@ public sealed partial class CoreManager : IDisposable
             if (preparedProfiles != null) profile = MultiServerStartupSelection.ResolveCatalogIdentity(preparedRouting.MultiServer, preparedProfiles);
             // Probe setup validates tags against the shared policy before engine-specific adaptation.
             var configEngine = preparedProfiles == null ? preparedEngine : VpnEngine.SingBox;
-            string preparedConfig=BuildPreparedConfiguration(profile,preparedRouting,configEngine,preparedProfiles,Path.Combine(StateStore.DirectoryPath,"multi-server-dns-v2.db"));
+            using var xray = PrepareXray(profile, preparedRouting, preparedEngine);
+            string preparedConfig=BuildPreparedConfiguration(xray?.BridgeProfile ?? profile,preparedRouting,configEngine,preparedProfiles,Path.Combine(StateStore.DirectoryPath,"multi-server-dns-v2.db"));
+            if (xray != null) preparedConfig = xray.AttachPhysicalEgress(preparedConfig, profile);
             string preparedProfileKey = SubscriptionManager.ConfigKey(profile);
             bool managedConfiguration = UsesManagedConfiguration(profile,preparedRouting);
             // Multi-exit disabled-IPv6 mode still captures that family for an explicit reject.
@@ -399,10 +401,13 @@ public sealed partial class CoreManager : IDisposable
                 preparedConfig = RealityConfigBuilder.AdaptMultiServer(preparedConfig);
             string runtimeDir=Path.Combine(StateStore.DirectoryPath,"runtime");
             preparedPath=PrivateRuntimeFiles.WriteCoreConfig(runtimeDir,preparedConfig);
+            if (xray != null) WriteXrayConfig(preparedPath, xray.NativeConfig);
             if(!TryAdoptPreparedStartup(generation,preparedEngine,preparedPath,preparedMonitor,checkChannel,routeReadiness)){
                 SafeDeleteConfig(preparedPath);ReleaseProbe(checkChannel);return;
             }
-			string validation = await RunCheckAsync(preparedPath,preparedEngine);
+            xray?.Dispose();
+			string validation = xray == null ? null : await CheckXrayAsync(XrayPath(preparedPath));
+            if (validation == null) validation = await RunCheckAsync(preparedPath,preparedEngine);
 			if (generation != System.Threading.Volatile.Read(ref startGeneration) || stopping)
 			{
 				SafeDeleteConfig(preparedPath); ReleaseProbe(checkChannel);
@@ -439,7 +444,8 @@ public sealed partial class CoreManager : IDisposable
                 return;
             }
             startedProcess=new Process();
-            startedProcess.StartInfo=OwnedCoreProcess.Wrap(start,preparedPath,true,EcoModeRequested,tunnelLeaseScope:MachineTunnelLease.DesktopScope,revalidateTunnelNetwork:true);
+            startedProcess.StartInfo=OwnedCoreProcess.Wrap(start,preparedPath,true,EcoModeRequested,tunnelLeaseScope:MachineTunnelLease.DesktopScope,revalidateTunnelNetwork:true,
+                xrayConfig: xray == null ? null : XrayPath(preparedPath));
             startedProcess.OutputDataReceived+=OnData;
             startedProcess.ErrorDataReceived+=OnData;
             startedProcess.Exited+=OnExited;
@@ -698,7 +704,17 @@ public sealed partial class CoreManager : IDisposable
         string path = null;
 		try
 		{
-            path = PrivateRuntimeFiles.WriteCoreConfig(runtimeDir, BuildConfig(profile, routing, routing?.MultiServer == null ? null : MultiServerConfigBuilder.CaptureRoutingProfiles(routing.MultiServer, profiles)));
+            using var xray = PrepareXray(profile, routing, Engine);
+            string config = BuildConfig(xray?.BridgeProfile ?? profile, routing, routing?.MultiServer == null ? null : MultiServerConfigBuilder.CaptureRoutingProfiles(routing.MultiServer, profiles));
+            if (xray != null) config = xray.AttachPhysicalEgress(config, profile);
+            path = PrivateRuntimeFiles.WriteCoreConfig(runtimeDir, config);
+            if (xray != null)
+            {
+                WriteXrayConfig(path, xray.NativeConfig);
+                xray.Dispose();
+                string error = await CheckXrayAsync(XrayPath(path));
+                if (error != null) return error;
+            }
 			return await RunCheckAsync(path);
 		}
 		catch (Exception ex)
@@ -707,7 +723,7 @@ public sealed partial class CoreManager : IDisposable
 		}
 		finally
 		{
-			try { File.Delete(path); } catch { }
+			SafeDeleteConfig(path);
 		}
 	}
 
@@ -1009,11 +1025,49 @@ public sealed partial class CoreManager : IDisposable
         RuntimeStatusChanged?.Invoke(status,message,generation);
         StatusChanged?.Invoke(status,message);
     }
+    private static XrayInterop PrepareXray(VpnProfile profile, RoutingSettings routing, VpnEngine engine)
+    {
+        if (profile?.Protocol != XrayInterop.Protocol) return null;
+        if (engine != VpnEngine.SingBox || routing?.MultiServer != null || CorporateProxy.Enabled(profile))
+            throw new NotSupportedException("Для этого профиля Xray выберите sing-box и режим одного VPN-сервера без корпоративного прокси.");
+        return new XrayInterop(profile);
+    }
+
+    private static string XrayPath(string path) => path + ".xray.json";
+
+    private static void WriteXrayConfig(string path, string json)
+    {
+        using var stream = new FileStream(XrayPath(path), FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+        using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+        writer.Write(json);
+    }
+
+    private static Task<string> CheckXrayAsync(string path) => Task.Run(() =>
+    {
+        using var child = new Process {
+            StartInfo = new ProcessStartInfo(XrayInterop.Executable, "run -test -config \"" + path + "\"") {
+                WorkingDirectory = Path.GetDirectoryName(XrayInterop.Executable), UseShellExecute = false,
+                CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+            }
+        };
+        child.OutputDataReceived += (_, __) => { };
+        child.ErrorDataReceived += (_, __) => { };
+        child.Start();
+        child.BeginOutputReadLine();
+        child.BeginErrorReadLine();
+        if (!child.WaitForExit(6000))
+        {
+            child.Kill();
+            return "Проверка конфига Xray не завершилась.";
+        }
+        return child.ExitCode == 0 ? null : "Ядро Xray не приняло параметры сервера.";
+    });
+
 	private void SafeDeleteConfig() { SafeDeleteConfig(configPath); }
     private static bool SafeDeleteConfig(string path)
     {
         if (String.IsNullOrWhiteSpace(path)) return true;
-        try { File.Delete(path); return true; }
+        try { File.Delete(path); File.Delete(XrayPath(path)); return true; }
         catch (FileNotFoundException) { return true; }
         catch (DirectoryNotFoundException) { return true; }
         catch { return false; }

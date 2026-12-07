@@ -135,14 +135,25 @@ jobs:
             tar -czf ../../outputs/reality-dependencies.tar.gz -C .. reality-dependencies
             if ($LASTEXITCODE -ne 0) { throw 'Reality Core dependency source archive failed' }
           } finally { Pop-Location }
+      - name: Restore verified Xray runtime
+        shell: pwsh
+        run: |
+          $url = 'https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip'
+          Invoke-WebRequest $url -OutFile work/xray.zip
+          if ((Get-FileHash work/xray.zip -Algorithm SHA256).Hash -ne '1262522266337B824F07BEB8E1375786B437683B3890105469088F8E17E0A69D') { throw 'Xray runtime SHA-256 mismatch' }
+          Expand-Archive -LiteralPath work/xray.zip -DestinationPath work/xray
       - name: Build and test
         shell: pwsh
         run: |
           $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
           if (!$msbuild) { throw 'MSBuild not found' }
-          ./scripts/Build-Review.ps1 -Release -CompilerPath (Join-Path (Split-Path $msbuild) 'Roslyn\csc.exe') -OutputPath (Join-Path $PWD 'bin/Release')
+          ./scripts/Build-Review.ps1 -Release -VpnOnlyBeta -CompilerPath (Join-Path (Split-Path $msbuild) 'Roslyn\csc.exe') -OutputPath (Join-Path $PWD 'bin/Release')
           if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
           $csc = Join-Path (Split-Path $msbuild) 'Roslyn\csc.exe'
+          New-Item 'bin/Release/core' -ItemType Directory -Force | Out-Null
+          Copy-Item -LiteralPath work/xray/xray.exe -Destination 'bin/Release/core'
+          powershell -NoProfile -File tests/XrayImportTests.ps1 -AppPath 'bin/Release/NOVA VPN.exe' -SingBoxPath 'work/payload/core/sing-box.exe'
+          if ($LASTEXITCODE -ne 0) { throw 'Xray import and loopback integration failed' }
           ./tests/Run-GamingTests.ps1 -AssemblyPath 'bin/Release/NOVA VPN.exe' -CorePath 'work/payload/core/sing-box.exe' -WorkPath (Join-Path $PWD work/gaming-tests) -CscPath $csc
           ./tests/Run-GameLibraryTests.ps1 -AssemblyPath 'bin/Release/NOVA VPN.exe' -CorePath 'work/payload/core/sing-box.exe' -WorkPath (Join-Path $PWD work/game-library-tests) -CscPath $csc
           powershell -NoProfile -STA -File tests/DesktopControlsUiTests.ps1 -AssemblyPath 'bin/Release/NOVA VPN.exe' -WorkPath 'work/desktop-ui'
@@ -206,7 +217,7 @@ jobs:
         shell: pwsh
         run: |
           $version = ([Version](Get-Item -LiteralPath 'bin/Release/NOVA VPN.exe').VersionInfo.FileVersion).ToString(3)
-          ./packaging/Make-Installer.ps1 -VpnOnlyBeta -AppOutput 'bin/Release/NOVA VPN.exe' -RecoveredPayloadDirectory (Resolve-Path work/payload).Path -OutputDirectory (Join-Path $PWD outputs)
+          ./packaging/Make-Installer.ps1 -VpnOnlyBeta -XrayPackage work/xray -AppOutput 'bin/Release/NOVA VPN.exe' -RecoveredPayloadDirectory (Resolve-Path work/payload).Path -OutputDirectory (Join-Path $PWD outputs)
           Copy-Item "outputs/NOVA VPN Setup $version.exe" "outputs/NOVA.VPN.Setup.$version.exe"
           powershell -NoProfile -File tests/InstallerPayloadTests.ps1 -InstallerPath "outputs/NOVA.VPN.Setup.$version.exe" -AppPath 'bin/Release/NOVA VPN.exe'
           if ($LASTEXITCODE -ne 0) { throw 'Installer validation failed' }
@@ -224,8 +235,8 @@ jobs:
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $archive = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $complete).Path)
           try {
-            foreach ($entry in @("NOVA.VPN.Setup.$version.exe", 'NOVA VPN.exe', 'core/reality-client.exe', 'core/sing-box.exe', 'core/wintun.dll')) {
-              if (!$archive.GetEntry($entry) -and !$archive.GetEntry($entry.Replace('/', ''))) { throw "Complete archive is missing $entry" }
+            foreach ($entry in @("NOVA.VPN.Setup.$version.exe", 'NOVA VPN.exe', 'core/reality-client.exe', 'core/sing-box.exe', 'core/wintun.dll', 'core/xray.exe', 'core/LICENSE-Xray.txt')) {
+              if (!$archive.GetEntry($entry) -and !$archive.GetEntry($entry.Replace('/', '\'))) { throw "Complete archive is missing $entry" }
             }
           } finally { $archive.Dispose() }
           '{0}  {1}' -f (Get-FileHash -LiteralPath $complete).Hash.ToLowerInvariant(), (Split-Path $complete -Leaf) |

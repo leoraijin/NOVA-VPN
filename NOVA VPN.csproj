@@ -278,6 +278,7 @@
     <Compile Include="NovaVpn\ZapretManager.cs" />
     <Compile Include="NovaVpn\ZapretStrategySelection.cs" />
     <Compile Include="NovaVpn\VpnProfile.cs" />
+    <Compile Include="NovaVpn\XrayInterop.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>

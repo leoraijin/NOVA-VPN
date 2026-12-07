@@ -21,6 +21,9 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 29),
+            "Импорт Xray сохраняет серверы VLESS с Finalmask и нестандартным шифрованием.",
+            "Для таких серверов NOVA запускает Xray поверх штатной маршрутизации sing-box в режиме одного VPN."),
         new ReleaseNoteEntry(new Version(2, 6, 26),
             "В маршрутизации появился режим «Только через VPN» для выбранных программ.",
             "При обрыве туннеля режим блокирует прямые TCP- и UDP-соединения выбранных программ. По умолчанию режим выключен."),

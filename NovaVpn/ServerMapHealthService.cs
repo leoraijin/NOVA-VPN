@@ -59,7 +59,7 @@ public static class ServerMapHealthService
     private static Task<ServerMapHealth> QueueCatalogProbe(VpnProfile profile, string corePath, string runtime,
         CancellationToken token, Tuple<string, string, string, bool> key)
     {
-        if (profile.Protocol == "sing-box" || ConfigBuilder.RequiresXrayTransport(profile) || CorporateProxy.Enabled(profile))
+        if (profile.Protocol == "sing-box" || profile.Protocol == XrayInterop.Protocol || ConfigBuilder.RequiresXrayTransport(profile) || CorporateProxy.Enabled(profile))
             return Task.Run(() => TestStampedAsync(profile, corePath, runtime, token, key));
 
         var location = (Core: corePath, Runtime: runtime, UseSystemRoute: key.Item4);
@@ -329,6 +329,7 @@ public static class ServerMapHealthService
 		var result = new ServerMapHealth();
 		if (profile == null || profile.Protocol == "sing-box")
 			return new ServerMapHealth { Supported = false, Message = "Полный конфиг: проверка при подключении" };
+        if (profile.Protocol == XrayInterop.Protocol) return new ServerMapHealth { Supported = false, Message = "Выберите этот сервер Xray и проверьте его при подключении." };
         if (ConfigBuilder.RequiresXrayTransport(profile)) return new ServerMapHealth { Supported = false, Message = "XHTTP требует ядро Xray" };
 		if (!File.Exists(corePath)) return new ServerMapHealth { Supported = false, Message = "Нужно установить VPN-ядро" };
 		string file = null, pacDescriptor = null;

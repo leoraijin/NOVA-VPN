@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
@@ -169,7 +169,7 @@ public static class ExternalProfileImport
         var mux = OptionalMap(node, "mux");
         if (mux.ContainsKey("enabled") && Boolean(mux["enabled"])) throw new NotSupportedException("Xray mux требует совместимого ядра");
         var stream = OptionalMap(node, "streamSettings");
-        RejectUnknown(stream, "network,security,tlsSettings,realitySettings,tcpSettings,rawSettings,wsSettings,grpcSettings,httpSettings,httpupgradeSettings");
+        RejectUnknown(stream, "network,security,tlsSettings,realitySettings,tcpSettings,rawSettings,wsSettings,grpcSettings,httpSettings,httpupgradeSettings,finalmask,xhttpSettings,splithttpSettings");
         var settings = Map(Value(node, "settings"));
         string listName = protocol == "vless" || protocol == "vmess" ? "vnext" : "servers";
         RejectUnknown(settings, listName);
@@ -185,7 +185,23 @@ public static class ExternalProfileImport
             {
                 if (listName == "vnext") RejectUnknown(user, "id,alterId,security,encryption,flow,email,level");
                 if (Number(user, "alterId", 0) != 0) throw new NotSupportedException("устаревший VMess alterId не поддерживается");
-                if (Text(user, "encryption", "none") != "none") throw new NotSupportedException("схема шифрования VLESS не поддерживается");
+                if (protocol == "vless" && (stream.ContainsKey("finalmask") || Text(user, "encryption", "none") != "none" ||
+                    new[] { "xhttp", "splithttp" }.Contains(Text(stream, "network").ToLowerInvariant())))
+                {
+                    string address = Required(server, "address");
+                    int port = Port(server, "port");
+                    if (Uri.CheckHostName(address) == UriHostNameType.Unknown) throw new FormatException("Некорректный адрес сервера");
+                    var native = Object("protocol", protocol, "settings", Object("vnext", new[] {
+                        Object("address", address, "port", port, "users", new[] { user }) }),
+                        "streamSettings", stream);
+                    string name = Text(node, "tag", address);
+                    yield return new VpnProfile { Protocol = XrayInterop.Protocol, Name = name, ProviderName = name,
+                        Server = address, Port = port, Transport = Text(stream, "network", "tcp"),
+                        Security = Text(stream, "security", "none"), RawJson = Json().Serialize(native) };
+                    continue;
+                }
+                if (stream.ContainsKey("finalmask") || Text(user, "encryption", "none") != "none")
+                    throw new NotSupportedException("параметры Xray не поддерживаются для этого протокола");
                 var outbound = Object("type", protocol, "server", Required(server, "address"), "server_port", Port(server, "port"));
                 if (listName == "vnext") outbound["uuid"] = Required(user, "id"); else outbound["password"] = Required(user, "password");
                 if (protocol == "shadowsocks") outbound["method"] = Required(user, "method");

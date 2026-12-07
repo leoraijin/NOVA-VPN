@@ -13,3 +13,11 @@
 Скриншоты созданы из NOVA VPN 2.3.16 на демонстрационных данных. Изображения и тексты стороннего клиента не перенесены.
 
 Собственный код NOVA VPN распространяется по GNU GPL версии 3 (GPL-3.0-only); см. [`LICENSE`](LICENSE). Это не заменяет и не изменяет лицензии сторонних компонентов: сохраняйте их авторские уведомления и выполняйте их условия отдельно.
+
+
+## Xray-core
+
+The Windows package includes upstream Xray-core 26.11.9 for standalone VLESS
+outbounds that need native Xray settings. License: Mozilla Public License 2.0
+(`core/LICENSE-Xray.txt`). Corresponding source:
+https://github.com/XTLS/Xray-core/tree/v26.11.9

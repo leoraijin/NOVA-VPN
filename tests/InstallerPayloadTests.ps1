@@ -1,4 +1,4 @@
-﻿param(
+param(
     [Parameter(Mandatory=$true)][string]$InstallerPath,
     [Parameter(Mandatory=$true)][string]$AppPath
 )
@@ -30,6 +30,7 @@ try {
     }
     $appVersion=[Diagnostics.FileVersionInfo]::GetVersionInfo([IO.Path]::GetFullPath($AppPath)).FileVersion
     if($assembly.GetName().Version.ToString() -ne $appVersion){throw 'Installer/application version mismatch'}
+    if ([Version]$appVersion -ge [Version]'2.6.29.0' -and ($names -notcontains 'core/xray.exe' -or $names -notcontains 'core/LICENSE-Xray.txt')) { throw 'Xray runtime or license missing from installer' }
     $changelogEntry=$zip.GetEntry('CHANGELOG.txt')
     if($null -eq $changelogEntry){throw 'Missing bundled changelog'}
     $reader=[IO.StreamReader]::new($changelogEntry.Open())

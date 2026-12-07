@@ -4,6 +4,7 @@ param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\..\..\outputs'),
     [string]$RecoveredPayloadDirectory = $null,
     [string]$PatchedCorePackage = $null,
+    [string]$XrayPackage = $null,
     [switch]$VpnOnlyBeta
 )
 
@@ -49,6 +50,7 @@ if (-not (Test-Path -LiteralPath $csc -PathType Leaf)) { throw 'Не найде�
 
 $appVersion = [Version](Get-Item -LiteralPath $AppOutput).VersionInfo.FileVersion
 $version = $appVersion.ToString(3)
+if ($appVersion -ge [Version]'2.6.29.0' -and [string]::IsNullOrWhiteSpace($XrayPackage)) { throw 'Xray package is required for this Windows version.' }
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $stageRoot = Join-Path $PSScriptRoot ("..\obj\installer\build-$stamp")
 $payload = Join-Path $stageRoot 'payload'
@@ -120,6 +122,10 @@ if ([string]::IsNullOrWhiteSpace($RecoveredPayloadDirectory)) {
 }
 if ($null -ne $patchedManifest) {
     Copy-NovaCorePackageToPayload -PackageDirectory $PatchedCorePackage -PayloadDirectory $payload
+}
+if ($XrayPackage) {
+    Copy-Item -LiteralPath (Join-Path $XrayPackage 'xray.exe') -Destination (Join-Path $payload 'core/xray.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $XrayPackage 'LICENSE') -Destination (Join-Path $payload 'core/LICENSE-Xray.txt') -Force
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\ASSET-NOTICES.txt') -Destination $payload
 $releaseNotes = @'

@@ -101,7 +101,7 @@ public static class MultiServerConfigBuilder
         if(string.Equals(routing.DnsMode,"System",StringComparison.OrdinalIgnoreCase))throw new NotSupportedException("Назначения серверов требуют защищённого DNS.");
         var referenced=new HashSet<string>(policy.ReferencedProfileIds,StringComparer.Ordinal);
         var selected=available.Where(p=>referenced.Contains(p.Id)).OrderBy(p=>p.Id,StringComparer.Ordinal).ToArray();
-        if(selected.Any(p=>p.Protocol=="sing-box"||CorporateProxy.Enabled(p)))throw new NotSupportedException("Полные JSON и корпоративные зависимости требуют отдельной поддержки назначений.");
+        if(selected.Any(p=>p.Protocol=="sing-box"||p.Protocol==XrayInterop.Protocol||CorporateProxy.Enabled(p)))throw new NotSupportedException("Полные JSON и корпоративные зависимости требуют отдельной поддержки назначений.");
         var advanced = ConfigBuilder.BuildAdvancedRules(routing.AdvancedRules).ToArray();
         var clean=RoutingOverlayService.Clone(routing);clean.MultiServer=null;
         clean.AdvancedRules.Clear();
