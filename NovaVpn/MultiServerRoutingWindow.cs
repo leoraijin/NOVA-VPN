@@ -385,7 +385,8 @@ public sealed class MultiServerRoutingWindow : Window
   if(unbound.Any(r=>rules.Contains(r)))throw new InvalidOperationException("Заново назначьте сервер для каждого импортированного правила.");
   if (additionalSlotIds.Values.Any(String.IsNullOrEmpty)) throw new InvalidOperationException("Выберите сервер для каждого дополнительного VPN.");
   return CreateCandidate(source, new MultiServerSettings { Revision = (source.MultiServer?.Revision ?? 0) + 1,
-   DefaultProfileId = primaryId, SecondaryProfileId = secondaryId, AdditionalSlots = additionalSlotIds.Select(s => new VpnSlot {Number=s.Key,ProfileId=s.Value}).ToList(), SecondaryPaused = source.MultiServer?.SecondaryPaused == true, Rules = rules.Select(r => r.Copy()).ToList() }, ipv6.IsChecked == true);
+   DefaultProfileId = primaryId, SecondaryProfileId = secondaryId, AdditionalSlots = additionalSlotIds.Select(s => new VpnSlot {Number=s.Key,ProfileId=s.Value}).ToList(), SecondaryPaused = source.MultiServer?.SecondaryPaused == true,
+   ClaudeViaSecondary = secondaryId != null && source.MultiServer?.ClaudeViaSecondary == true, Rules = rules.Select(r => r.Copy()).ToList() }, ipv6.IsChecked == true);
  }
  void Save(){try{Accepted=BuildCandidate();DialogResult=true;}catch(Exception e){error.Text=LogSanitizer.Sanitize(e.Message);}}
 }

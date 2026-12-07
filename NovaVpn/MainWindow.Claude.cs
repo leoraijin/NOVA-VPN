@@ -49,6 +49,8 @@ public sealed partial class MainWindow
             using (var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(9)))
             {
                 string address = null;
+                if (command == ClaudeCommand.Select && state.Routing?.MultiServer?.ClaudeViaSecondary == true)
+                    throw new InvalidOperationException("Сначала выключите «Режим Claude» в карточке нескольких VPN.");
                 if (command == ClaudeCommand.Select && profile != null)
                     address = await ResolveClaudeServerAsync(profile.Server, deadline.Token);
                 var previous = claudeReply;
@@ -172,6 +174,60 @@ public sealed partial class MainWindow
         return "Ждём проверку VPN · трафик заблокирован";
     }
 
+    private Button BuildClaudeVpn2Button(MultiServerSettings assignments)
+    {
+        bool enabled = assignments?.ClaudeViaSecondary == true;
+        var button = SmallButton(!enabled ? "Режим Claude" : assignments.SecondaryPaused
+            ? "Режим Claude · основной VPN" : "Режим Claude · VPN-2");
+        button.Name = "ClaudeVpn2Button";
+        button.Margin = new Thickness(0, 12, 0, 0);
+        button.IsEnabled = CanEditServerAssignments();
+        button.ToolTip = enabled && assignments.SecondaryPaused
+            ? "Дополнительные VPN на паузе. Claude использует основной сервер."
+            : "Сайт и API Claude через VPN-2. При отключении VPN действует обычная сеть.";
+        System.Windows.Automation.AutomationProperties.SetName(button, enabled ? "Выключить режим Claude" : "Включить режим Claude через VPN-2");
+        button.Click += async delegate
+        {
+            if (!CanEditServerAssignments()) return;
+            var current = state.Routing?.MultiServer;
+            bool next = current?.ClaudeViaSecondary != true;
+            if (next && (current?.SecondaryProfileId == null || current.RequiresRebinding ||
+                !state.Profiles.Any(profile => profile.Id == current.SecondaryProfileId && MultiServerRoutingWindow.Compatible(profile))))
+            {
+                Toast("Сначала назначьте доступный сервер для VPN-2 на вкладке «Серверы».", Warning);
+                Navigate("servers");
+                return;
+            }
+            if (next && current.SecondaryPaused)
+            {
+                Toast("Сначала включите несколько VPN-конфигов.", Warning);
+                return;
+            }
+
+            button.IsEnabled = false;
+            var opened = state;
+            try
+            {
+                var candidate = RoutingOverlayService.Clone(opened.Routing);
+                candidate.MultiServer.ClaudeViaSecondary = next;
+                candidate.MultiServer.Revision++;
+                if (await ApplyServerAssignmentsAsync(opened, candidate) && next && VpnOnlyAvailableInDesktop)
+                {
+                    await SendClaudeAsync(ClaudeCommand.Status);
+                    if (claudeReply?.State.Active == true)
+                    {
+                        await SendClaudeAsync(ClaudeCommand.Disable);
+                        if (claudeReply?.State.Active == true)
+                            Toast("Маршрут через VPN-2 сохранён. Отключите «Защиту Claude», чтобы он вступил в силу.", Warning);
+                    }
+                }
+            }
+            catch (Exception error) { Toast(LogSanitizer.Sanitize(error.Message), Warning); }
+            finally { if (!closing && currentPage == "home") RefreshCurrentPage(); }
+        };
+        return button;
+    }
+
     private UIElement BuildClaudeCard()
     {
         var content = new StackPanel();
@@ -179,7 +235,7 @@ public sealed partial class MainWindow
         header.ColumnDefinitions.Add(new ColumnDefinition());
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var labels = new StackPanel { Margin = new Thickness(0, 0, 14, 0), VerticalAlignment = VerticalAlignment.Center };
-        labels.Children.Add(T("Режим Claude", 18, TextColor, FontWeights.SemiBold));
+        labels.Children.Add(T("Защита Claude", 18, TextColor, FontWeights.SemiBold));
         var status = T("", 12, Muted);
         status.TextWrapping = TextWrapping.Wrap;
         status.Margin = new Thickness(0, 4, 0, 0);
@@ -232,6 +288,7 @@ public sealed partial class MainWindow
         expander.Collapsed += delegate { claudeExpanded = false; };
         content.Children.Add(expander);
 
+        Border card = null;
         bool? displayed = null;
         bool previouslyNeedsSetup = false;
         Action refreshInline = null;
@@ -239,6 +296,7 @@ public sealed partial class MainWindow
         {
             var mode = claudeReply?.State;
             bool active = mode?.Active == true;
+            card.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
             bool unavailable = claudeUnavailable || (mode != null && !mode.Available);
             bool needsSetup = unavailable || mode?.Protection.Status == VpnOnlyStatus.Unverified;
             if (needsSetup && !previouslyNeedsSetup)
@@ -254,7 +312,7 @@ public sealed partial class MainWindow
             {
                 var toggle = ToggleButton(active);
                 toggle.Name = "ClaudeModeToggle";
-                System.Windows.Automation.AutomationProperties.SetName(toggle, "Режим Claude");
+                System.Windows.Automation.AutomationProperties.SetName(toggle, "Защита Claude");
                 toggle.Click += async delegate
                 {
                     if (claudeUnavailable || claudeReply?.State?.Available == false)
@@ -283,7 +341,7 @@ public sealed partial class MainWindow
             refreshInline?.Invoke();
         };
 
-        var card = new Border
+        card = new Border
         {
             Background = new SolidColorBrush(Surface2),
             BorderBrush = new SolidColorBrush(BorderColor),
@@ -319,7 +377,7 @@ public sealed partial class MainWindow
 
     private Button ClaudeSettingsButton()
     {
-        var button = SmallButton("Режим Claude");
+        var button = SmallButton("Защита Claude");
         button.Click += delegate { ShowClaudeSettings(); };
         return button;
     }
@@ -329,7 +387,7 @@ public sealed partial class MainWindow
         if (claudeEditor != null) { claudeEditor.Activate(); return; }
         var window = new Window
         {
-            Owner = this, Title = "Режим Claude", Width = 660, Height = 680, MinWidth = 460, MinHeight = 480,
+            Owner = this, Title = "Защита Claude", Width = 660, Height = 680, MinWidth = 460, MinHeight = 480,
             ShowInTaskbar = false, WindowStartupLocation = WindowStartupLocation.CenterOwner,
             Background = new SolidColorBrush(Surface), Foreground = new SolidColorBrush(TextColor)
         };

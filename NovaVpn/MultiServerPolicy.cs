@@ -82,6 +82,7 @@ public sealed class MultiServerDecision
 // Compiled from a captured snapshot, independent of changes to the editor or profile list.
 public sealed class MultiServerPolicy
 {
+    internal const int MaximumUserRules = 12000;
     private readonly MultiServerRule[] rules;
     private readonly HashSet<string> profiles;
     public string DefaultProfileId { get; }
@@ -89,11 +90,15 @@ public sealed class MultiServerPolicy
     public string[] ReferencedProfileIds => rules.Select(r => r.Target.ProfileId).Concat(new[] { DefaultProfileId })
         .Where(id => id != null).Distinct(StringComparer.Ordinal).ToArray();
     public MultiServerPolicy(long revision, string defaultProfileId, IEnumerable<MultiServerRule> rules, IEnumerable<string> availableProfileIds)
+        : this(revision, defaultProfileId, rules, availableProfileIds, 0) { }
+
+    internal MultiServerPolicy(long revision, string defaultProfileId, IEnumerable<MultiServerRule> rules,
+        IEnumerable<string> availableProfileIds, int automaticRuleCount)
     {
         if (revision < 0 || string.IsNullOrWhiteSpace(defaultProfileId)) throw new ArgumentException("Invalid policy identity");
         Revision = revision; DefaultProfileId = defaultProfileId;
         this.rules = (rules ?? throw new ArgumentNullException(nameof(rules))).ToArray();
-        if (this.rules.Length > 12000 || this.rules.Any(r => r == null)) throw new ArgumentException("Invalid rules");
+        if (this.rules.Length > MaximumUserRules + automaticRuleCount || this.rules.Any(r => r == null)) throw new ArgumentException("Invalid rules");
         var duplicate = this.rules.GroupBy(r => r.Domain != null ? "d:" + r.Domain + ":" + r.IncludeSubdomains : (r.ApplicationName != null ? "n:" + r.ApplicationName.ToUpperInvariant() : "a:" + r.ApplicationPath.ToUpperInvariant()))
             .Any(g => g.Count() > 1);
         if (duplicate) throw new ArgumentException("Duplicate route assignment");

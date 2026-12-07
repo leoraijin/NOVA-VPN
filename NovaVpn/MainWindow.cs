@@ -1171,9 +1171,12 @@ public sealed partial class MainWindow : Window
         configure.Name = "ConfigureDualVpn";
         configure.IsEnabled = !closing;
         configure.HorizontalAlignment = HorizontalAlignment.Left;
-        configure.Margin = new Thickness(0, 12, 0, 0);
+        configure.Margin = new Thickness(0, 12, 8, 0);
         configure.Foreground = new SolidColorBrush(TextColor);
-        content.Children.Add(configure);
+        var actions = new WrapPanel();
+        actions.Children.Add(configure);
+        actions.Children.Add(BuildClaudeVpn2Button(assignments));
+        content.Children.Add(actions);
         toggle.Click += async delegate
         {
             if (!CanEditServerAssignments()) return;

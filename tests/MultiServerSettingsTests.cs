@@ -27,6 +27,37 @@ class MultiServerSettingsTests
         Check(clone.MultiServer.Rules[0].ProfileId=="us");
         Check(!object.ReferenceEquals(clone.MultiServer.Rules,routes.MultiServer.Rules));
         Check(Roundtrip(new RoutingSettings()).MultiServer==null);
+        var claude = clone.MultiServer.Copy();
+        claude.SecondaryProfileId = "us";
+        claude.ClaudeViaSecondary = true;
+        claude.Rules.Add(new MultiServerRuleRecord { Domain = "api.anthropic.com", Target = "Direct" });
+        claude.Rules.Add(new MultiServerRuleRecord { Domain = "blocked.claude.ai", Target = "Block" });
+        var claudeRestored = Roundtrip(new RoutingSettings { MultiServer = claude }).MultiServer;
+        var available = new[] { "fr", "us", "jp" };
+        var policy = claudeRestored.Compile(available);
+        Check(claudeRestored.ClaudeViaSecondary && claudeRestored.Rules[2].Target == "Direct");
+        Check(policy.Decide(null, "claude.ai").Effective.ProfileId == "us");
+        Check(policy.Decide(null, "api.anthropic.com").Effective.ProfileId == "us");
+        Check(policy.Decide(null, "platform.claude.com").Effective.ProfileId == "us");
+        Check(policy.Decide(null, "files.claudeusercontent.com").Effective.ProfileId == "us");
+        Check(policy.Decide(null, "blocked.claude.ai").Effective.Kind == ServerRouteKind.Block);
+        Check(policy.Decide(null, "other.example.net").Effective.ProfileId == "fr");
+        Check(policy.Decide(null, "example.com").Effective.Kind == ServerRouteKind.Direct);
+        Check(policy.Decide(null, "claude.ai.example.org").Effective.ProfileId == "fr");
+        Check(claudeRestored.Compile(new[] { "fr" }).Decide(null, "claude.ai").Effective.Kind == ServerRouteKind.Block);
+        claudeRestored.SecondaryPaused = true;
+        Check(claudeRestored.Compile(available).Decide(null, "api.anthropic.com").Effective.ProfileId == "fr");
+        Check(claudeRestored.ClaudeViaSecondary);
+        claudeRestored.SecondaryPaused = false;
+        typeof(MultiServerSettings).GetMethod("SetSlot", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(claudeRestored, new object[] { 2, "jp" });
+        Check(claudeRestored.Compile(available).Decide(null, "api.anthropic.com").Effective.ProfileId == "jp");
+        claudeRestored.ClaudeViaSecondary = false;
+        Check(claudeRestored.Compile(available).Decide(null, "api.anthropic.com").Effective.Kind == ServerRouteKind.Direct);
+        claudeRestored.ClaudeViaSecondary = true;
+        typeof(MultiServerSettings).GetMethod("SetSlot", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(claudeRestored, new object[] { 2, null });
+        Check(!claudeRestored.ClaudeViaSecondary && claudeRestored.Compile(available).Decide(null, "api.anthropic.com").Effective.Kind == ServerRouteKind.Direct);
         var invalid=clone.MultiServer.Copy();invalid.Schema=9;Check(Refuses(()=>Roundtrip(invalid)));
         invalid=clone.MultiServer.Copy();invalid.Rules[0].Target="1";Check(Refuses(()=>invalid.Validate()));
         invalid=clone.MultiServer.Copy();invalid.Rules.Add(invalid.Rules[0].Copy());Check(Roundtrip(invalid).Rules.Count == 3 && invalid.Compile(new[]{"fr","us"}).Decide(@"C:\Apps\ChatGPT.exe", null).Effective.ProfileId == "us");

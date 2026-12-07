@@ -17,6 +17,10 @@ public sealed class MultiServerSettings
     [DataMember(EmitDefaultValue=false)] public string SecondaryProfileId;
 
     [DataMember(EmitDefaultValue=false)] public bool SecondaryPaused;
+    [DataMember(EmitDefaultValue=false)] public bool ClaudeViaSecondary;
+
+    private int AutomaticRuleCount => ClaudeViaSecondary && SecondaryProfileId != null ? ClaudeDomains.Length : 0;
+    private static readonly string[] ClaudeDomains = { "claude.ai", "claude.com", "anthropic.com", "claudeusercontent.com" };
     [DataMember(EmitDefaultValue=false)] public List<VpnSlot> AdditionalSlots;
     public SortedDictionary<int,string> Slots {
         get {
@@ -39,7 +43,11 @@ public sealed class MultiServerSettings
             if (profileId == null) Rules.RemoveAll(r => r.Target == "Profile" && r.ProfileId == old);
             else foreach (var rule in Rules.Where(r => r.Target == "Profile" && r.ProfileId == old)) rule.ProfileId = profileId;
         }
-        if (number == 2) SecondaryProfileId = profileId;
+        if (number == 2)
+        {
+            SecondaryProfileId = profileId;
+            if (profileId == null) ClaudeViaSecondary = false;
+        }
         else {
             if (AdditionalSlots == null) AdditionalSlots = new List<VpnSlot>();
             AdditionalSlots.RemoveAll(s => s.Number == number);
@@ -55,7 +63,7 @@ public sealed class MultiServerSettings
         .Distinct(StringComparer.Ordinal).ToArray();
     public void Validate()
     {
-        if (Schema != 1 || Rules == null || Rules.Count > 12000 || Rules.Any(r => r == null))
+        if (Schema != 1 || Rules == null || Rules.Count > MultiServerPolicy.MaximumUserRules || Rules.Any(r => r == null))
             throw new SerializationException("Некорректная версия или правила назначений серверов.");
         if (SecondaryProfileId != null && (String.IsNullOrWhiteSpace(SecondaryProfileId) ||
             SecondaryProfileId.Length > 128 || SecondaryProfileId == DefaultProfileId))
@@ -63,14 +71,15 @@ public sealed class MultiServerSettings
         if (Slots.Values.Any(id => String.IsNullOrWhiteSpace(id) || id.Length > 128 || id == DefaultProfileId) ||
             Slots.Values.Distinct(StringComparer.Ordinal).Count() != Slots.Count)
             throw new SerializationException("Выберите разные конфиги для каждого VPN.");
-        new MultiServerPolicy(Revision,DefaultProfileId,EffectiveRules(),Array.Empty<string>());
+        new MultiServerPolicy(Revision, DefaultProfileId, EffectiveRules(), Array.Empty<string>(), AutomaticRuleCount);
     }
     [OnDeserialized] private void Read(StreamingContext context) { Validate(); }
     public MultiServerSettings Copy()
     {
         Validate();
         return new MultiServerSettings { Schema=Schema, Revision=Revision, DefaultProfileId=DefaultProfileId,
-            SecondaryProfileId=SecondaryProfileId, SecondaryPaused=SecondaryPaused, AdditionalSlots=AdditionalSlots?.Select(s => new VpnSlot {Number=s.Number, ProfileId=s.ProfileId}).ToList(), RequiresRebinding=RequiresRebinding, Rules=Rules.Select(r => r.Copy()).ToList() };
+            SecondaryProfileId=SecondaryProfileId, SecondaryPaused=SecondaryPaused, ClaudeViaSecondary=ClaudeViaSecondary,
+            AdditionalSlots=AdditionalSlots?.Select(s => new VpnSlot {Number=s.Number, ProfileId=s.ProfileId}).ToList(), RequiresRebinding=RequiresRebinding, Rules=Rules.Select(r => r.Copy()).ToList() };
     }
     internal void SetSecondaryProfile(string profileId) => SetSlot(2, profileId);
 
@@ -78,8 +87,22 @@ public sealed class MultiServerSettings
     // Blocks win. Explicit VPN assignments for .ru win over identical direct entries.
     internal IEnumerable<MultiServerRule> EffectiveRules()
     {
-        return Rules.Select(record => record.ToRule())
-            .OrderBy(rule => rule.Target.Kind == ServerRouteKind.Block ? 0 :
+        var rules = Rules.Select(record => record.ToRule());
+        if (ClaudeViaSecondary && SecondaryProfileId != null)
+        {
+            bool ClaudeSite(string selector)
+            {
+                if (selector == null) return false;
+                string host = selector.TrimStart('.');
+                return ClaudeDomains.Any(domain => host == domain || host.EndsWith("." + domain, StringComparison.Ordinal));
+            }
+
+            // Keep the user's entries for restoration and always honor explicit blocks.
+            var target = new ServerRouteTarget(ServerRouteKind.Profile, SecondaryProfileId);
+            rules = rules.Where(rule => rule.Target.Kind == ServerRouteKind.Block || !ClaudeSite(rule.Domain))
+                .Concat(ClaudeDomains.Select(domain => new MultiServerRule(null, domain, true, target)));
+        }
+        return rules.OrderBy(rule => rule.Target.Kind == ServerRouteKind.Block ? 0 :
                 rule.Target.Kind == ServerRouteKind.Direct ? (StrictDirectRouting.IsRussianSelector(rule.Domain) ? 5 : 1) :
                 rule.Target.Kind == ServerRouteKind.Profile && rule.Target.ProfileId == SecondaryProfileId ? 2 :
                 rule.Target.Kind == ServerRouteKind.Profile && rule.Target.ProfileId != DefaultProfileId ? 3 : 4)
@@ -96,7 +119,7 @@ public sealed class MultiServerSettings
     {
         Validate();
         if (RequiresRebinding) throw new InvalidOperationException("Назначьте серверы для импортированных правил маршрутизации.");
-        return new MultiServerPolicy(Revision,DefaultProfileId,EffectiveRules(),availableProfileIds);
+        return new MultiServerPolicy(Revision, DefaultProfileId, EffectiveRules(), availableProfileIds, AutomaticRuleCount);
     }
 }
 

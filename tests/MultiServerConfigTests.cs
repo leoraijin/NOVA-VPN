@@ -69,6 +69,20 @@ class MultiServerConfigTests
         var missing=codec.Deserialize<Dictionary<string,object>>(MultiServerConfigBuilder.Build(copy,new[]{us},path));
         Check(Equals(Items(((Dictionary<string,object>)missing["route"])["rules"]).Last()["action"],"reject"));
         File.WriteAllText(Path.Combine(args[0],"synthetic-multi-config.json"),json);
+        var claude = RoutingOverlayService.Clone(routing);
+        claude.MultiServer.SecondaryProfileId = "us";
+        claude.MultiServer.ClaudeViaSecondary = true;
+        var claudeJson = MultiServerConfigBuilder.Build(claude, new[] { fr, us }, path);
+        var claudeConfig = codec.Deserialize<Dictionary<string,object>>(claudeJson);
+        var claudeTag = Items(claudeConfig["outbounds"]).Single(o => o.TryGetValue("server", out var host) && Equals(host, us.Server))["tag"];
+        var claudeRoute = Items(((Dictionary<string,object>)claudeConfig["route"])["rules"]);
+        var claudeDns = Items(((Dictionary<string,object>)claudeConfig["dns"])["rules"]);
+        bool Anthropic(Dictionary<string,object> rule) => rule.TryGetValue("domain_suffix", out var value) &&
+            ((IEnumerable)value).Cast<object>().Contains(".anthropic.com");
+        Check(claudeRoute.Any(rule => Anthropic(rule) && Equals(rule["action"], "route") && Equals(rule["outbound"], claudeTag)));
+        Check(claudeRoute.Any(rule => Anthropic(rule) && Equals(rule["action"], "resolve") && Equals(rule["server"], "dns-" + claudeTag)));
+        Check(claudeDns.Any(rule => Anthropic(rule) && Equals(rule["server"], "dns-" + claudeTag)));
+        File.WriteAllText(Path.Combine(args[0],"synthetic-claude-vpn2-config.json"),claudeJson);
         var paused = RoutingOverlayService.Clone(routing);
         paused.MultiServer.SecondaryProfileId = "us";
         paused.MultiServer.SecondaryPaused = true;

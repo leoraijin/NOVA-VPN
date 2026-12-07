@@ -64,6 +64,8 @@ try {
   $labels=@(Nodes $root | Where-Object {$_ -is [Windows.Controls.TextBlock]} | ForEach-Object Text)
   Assert ($labels -contains 'Несколько VPN-конфигов') 'Dual VPN heading missing'
   Assert ($edit.Content -eq '+ Добавить VPN / выбрать сервер') 'Wrong configuration action'
+  $claude = Named 'ClaudeVpn2Button'
+  Assert ($null -ne $claude -and $claude.Parent -eq $edit.Parent -and $claude.Content -eq 'Режим Claude') 'Claude switch missing from the multi-config card'
   $status2=Named 'HomeVpn2Status'
   Assert (($status2.Visibility -eq [Windows.Visibility]::Visible) -eq ($case.Dual -or $case.Pending)) 'VPN2 home visibility wrong'
   if($case.Dual){Assert ((Named 'HomeVpn2Name').Text.Contains($state.Profiles[2].Name)) 'VPN2 server missing from home status'}

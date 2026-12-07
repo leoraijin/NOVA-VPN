@@ -37,7 +37,7 @@ try {
             $card.Measure([Windows.Size]::new(380,[double]::PositiveInfinity))
             $card.Arrange([Windows.Rect]::new(0,0,380,$card.DesiredSize.Height))
             $layout = $card.Child.Children
-            if ($layout[0].Children[0].Children[0].Text -ne 'Режим Claude' -or
+            if ($layout[0].Children[0].Children[0].Text -ne 'Защита Claude' -or
                 $layout[0].Children[0].Children[1].Text -notmatch '8\.8\.8\.8') { throw "Claude status missing under $theme" }
             if ($layout[0].Children[1].Content.Name -ne 'ClaudeModeToggle' -or !$layout[0].Children[1].Content.IsEnabled) {
                 throw "Claude mode switch unavailable under $theme"

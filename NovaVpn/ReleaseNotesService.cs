@@ -21,6 +21,8 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 33),
+            "На главной появилась кнопка «Режим Claude». Сайт и API Claude идут через назначенный VPN-2. При паузе дополнительных конфигов используется основной VPN."),
         new ReleaseNoteEntry(new Version(2, 6, 32),
             "Исправлена ошибка SslProtocolType при проверке выходного IP и защищённого DNS в режиме Claude."),
         new ReleaseNoteEntry(new Version(2, 6, 31),
