@@ -6,7 +6,7 @@ public sealed class MultiServerRoutingCommitPlan
 {
  readonly AppState target;readonly string baseline;readonly AppState prepared;readonly AppState previous;
  readonly bool publishesZapretRouting;
- MultiServerRoutingCommitPlan(AppState target,RoutingSettings routing,string connectedId=null,bool restore=false,bool forget=false){this.target=target;baseline=FullStateRestorePlan.Fingerprint(target);previous=FullTransfer.Copy(target);prepared=FullTransfer.Copy(previous);prepared.Routing=RoutingOverlayService.Clone(routing);prepared.Routing.MultiServer?.Validate();
+ MultiServerRoutingCommitPlan(AppState target,RoutingSettings routing,string connectedId=null,bool restore=false,bool forget=false,string singleXrayId=null){this.target=target;baseline=FullStateRestorePlan.Fingerprint(target);previous=FullTransfer.Copy(target);prepared=FullTransfer.Copy(previous);prepared.Routing=RoutingOverlayService.Clone(routing);prepared.Routing.MultiServer?.Validate();
   publishesZapretRouting = restore || !forget && prepared.Routing.MultiServer != null;
   if(restore) {
    prepared.DualVpnSelectionEnabled=false;
@@ -14,6 +14,11 @@ public sealed class MultiServerRoutingCommitPlan
    var restored=ZapretRoutingTransitionService.PrepareOrdinaryRouting(target,history.SingleServerRouting);
    prepared.Routing=restored.Routing;prepared.Zapret=restored.Zapret;
    prepared.SelectedProfileId=history.SelectedProfileId;prepared.FallbackRootProfileId=history.FallbackRootProfileId;prepared.LastConnectedProfileId=history.SelectedProfileId;prepared.MultiServerRoutingHistory=history;
+   if(singleXrayId!=null) {
+    var profile=prepared.Profiles.Find(p=>p.Id==singleXrayId&&p.Protocol==XrayInterop.Protocol&&!p.RetiredFromSubscription);
+    if(profile==null||CorporateProxy.Enabled(profile))throw new InvalidOperationException("Профиль Xray недоступен для обычного VPN без корпоративного прокси.");
+    prepared.SelectedProfileId=singleXrayId;prepared.FallbackRootProfileId=singleXrayId;
+   }
   } else if(forget) {
    if(target.Routing?.MultiServer!=null)throw new InvalidOperationException("Сначала отключите назначения.");prepared.MultiServerRoutingHistory=null;
   } else if(prepared.Routing.MultiServer!=null) {
@@ -29,6 +34,11 @@ public sealed class MultiServerRoutingCommitPlan
  public static MultiServerRoutingCommitPlan Prepare(AppState target,RoutingSettings routing){if(target==null||routing==null)throw new ArgumentNullException();return new MultiServerRoutingCommitPlan(target,routing);}
  public static MultiServerRoutingCommitPlan PrepareConnected(AppState target,RoutingSettings routing,string connectedId){if(target==null||routing==null||string.IsNullOrEmpty(connectedId))throw new ArgumentNullException();return new MultiServerRoutingCommitPlan(target,routing,connectedId);}
  public static MultiServerRoutingCommitPlan PrepareDisable(AppState target,string connectedId=null){if(target==null)throw new ArgumentNullException();return new MultiServerRoutingCommitPlan(target,target.Routing,connectedId,true);}
+ public static MultiServerRoutingCommitPlan PrepareSingleXray(AppState target,string profileId){
+  if(target?.Routing?.MultiServer==null||string.IsNullOrWhiteSpace(profileId))throw new InvalidOperationException("Нет назначений или не выбран профиль Xray.");
+  return new MultiServerRoutingCommitPlan(target,target.Routing,restore:true,singleXrayId:profileId);
+ }
+ internal RoutingSettings CopyPreparedRouting()=>RoutingOverlayService.Clone(prepared.Routing);
  public static MultiServerRoutingCommitPlan PrepareForgetHistory(AppState target){if(target==null)throw new ArgumentNullException();return new MultiServerRoutingCommitPlan(target,target.Routing,null,false,true);}
  public void Apply(Func<bool> canApply,Action<AppState> persist){
   if(canApply==null||persist==null)throw new ArgumentNullException();

@@ -1212,16 +1212,64 @@ public sealed partial class MainWindow : Window
         return TourAnchor("home.dual-vpn", card);
     }
 
+    private async Task ChooseXrayProfileAsync(VpnProfile profile)
+    {
+        if (core.Engine != VpnEngine.SingBox)
+        {
+            Toast("Отключите VPN и выберите sing-box в настройках ядра.", Warning);
+            return;
+        }
+        if (state.Routing?.MultiServer == null)
+        {
+            await SelectProfileAsync(profile);
+            return;
+        }
+        if (!core.CanSelectEngine || !CanEditServerAssignments())
+        {
+            Toast("Отключите VPN и выберите этот профиль ещё раз. Текущее подключение не изменено.", Warning);
+            return;
+        }
+        if (MessageBox.Show(serverMapWindow ?? this,
+            "Для этого профиля нужен один VPN. Вернуть обычную маршрутизацию и выбрать профиль? Назначения остальных VPN сохранятся, подключение не запустится автоматически.",
+            "Использовать Xray в обычном VPN", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+            return;
+
+        var opened = state;
+        await trafficModeGate.WaitAsync();
+        try
+        {
+            if (!ReferenceEquals(opened, state) || !core.CanSelectEngine || !CanEditServerAssignments() ||
+                core.Engine != VpnEngine.SingBox || opened.Routing?.MultiServer == null)
+                throw new InvalidOperationException("Подключение или режим изменились. Повторите выбор.");
+            multiServerApplyBusy = true;
+            var target = opened.Profiles.SingleOrDefault(p => p.Id == profile.Id && !p.RetiredFromSubscription && p.Protocol == XrayInterop.Protocol);
+            if (target == null) throw new InvalidOperationException("Профиль Xray больше не доступен.");
+            string exclusion = ProfileCollectionService.Exclusion(opened, target);
+            if (exclusion != null) throw new InvalidOperationException(exclusion);
+            var plan = MultiServerRoutingCommitPlan.PrepareSingleXray(opened, target.Id);
+            string error = await core.ValidateAsync(target, plan.CopyPreparedRouting());
+            if (!string.IsNullOrEmpty(error)) throw new InvalidOperationException(error);
+
+            plan.Apply(() => ReferenceEquals(opened, state) && CanEditServerAssignments(true) && core.CanSelectEngine &&
+                core.Engine == VpnEngine.SingBox, StateStore.Save);
+            fallbackFailedProfileId = null;
+            Toast("Выбран профиль Xray. Подключите VPN.", Green);
+        }
+        catch (Exception error) { Toast(LogSanitizer.Sanitize(error.Message), Warning); }
+        finally
+        {
+            multiServerApplyBusy = false;
+            trafficModeGate.Release();
+            if (!closing) RefreshCurrentPage();
+        }
+    }
+
+
     private async Task ChooseProfileRoleAsync(VpnProfile profile)
     {
         if (profile?.Protocol == XrayInterop.Protocol)
         {
-            if (state.Routing?.MultiServer != null || core.Engine != VpnEngine.SingBox)
-            {
-                Toast("Для этого сервера Xray выберите sing-box и режим одного VPN.", Warning);
-                return;
-            }
-            await SelectProfileAsync(profile);
+            await ChooseXrayProfileAsync(profile);
             return;
         }
         if (state.Routing?.MultiServer == null && !DualVpnEnabled)

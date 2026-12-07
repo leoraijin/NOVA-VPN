@@ -231,5 +231,30 @@ static class MultiServerRoutingHistoryTests
             }finally{editor.Close();}
         }finally{window.Close();}
     }
-    [STAThread] public static int Main(string[] args){try{string output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);RestoreAndResume();FailuresAndMissing(output);Transfer(output);RetiredTransfer(output);Ui();NativeFixtures(output);Console.WriteLine("MultiServerRoutingHistoryTests: "+checks+" assertions passed; private state/transfer and unshown WPF only, no personal save, network changes or TUN.");return 0;}catch(Exception error){Console.Error.WriteLine("Checks="+checks+" "+error);return 1;}}
+   static void SingleXray()
+    {
+        foreach(bool paused in new[]{false,true})
+        {
+            var s=State(); string ordinary=RouteHash(s.Routing); Enable(s);
+            s.Routing.MultiServer.SecondaryPaused=paused;
+            s.Profiles.Add(new VpnProfile{Id="fixture-xray",Name="fixture",Protocol="xray",Server="xray.example.test",Port=443,
+                RawJson="{\"protocol\":\"vless\",\"settings\":{\"vnext\":[{\"address\":\"xray.example.test\",\"port\":443,\"users\":[{\"id\":\"11111111-1111-4111-8111-111111111111\",\"encryption\":\"none\"}]}]},\"streamSettings\":{\"network\":\"xhttp\",\"security\":\"tls\"}}"});
+            var original=FullStateRestorePlan.Fingerprint(s);
+            Reject(()=>MultiServerRoutingCommitPlan.PrepareSingleXray(s,"us"),"wrong protocol rejected");
+            var forbidden=MultiServerRoutingCommitPlan.PrepareSingleXray(s,"fixture-xray");
+            Reject(()=>forbidden.Apply(()=>false,_=>throw new Exception("must not write")),"safety gate prevents saving");
+            Check(FullStateRestorePlan.Fingerprint(s)==original,"closed gate leaves the prior mode untouched");
+            var plan=MultiServerRoutingCommitPlan.PrepareSingleXray(s,"fixture-xray");
+            Check(FullStateRestorePlan.Fingerprint(s)==original,"prepare doesn't modify profile, route or assignments");
+            AppState stored=null;
+            plan.Apply(()=>true,staged=>{Check(s.Routing.MultiServer!=null,"assignments stay live until persistence");stored=staged;});
+            Check(s.SelectedProfileId=="fixture-xray"&&s.FallbackRootProfileId=="fixture-xray"&&stored.SelectedProfileId==s.SelectedProfileId,"Xray selection is persisted atomically");
+            Check(s.Routing.MultiServer==null&&RouteHash(s.Routing)==ordinary,"ordinary DNS and route settings restored");
+            Check(s.MultiServerRoutingHistory.SavedAssignments.DefaultProfileId=="fr"&&s.MultiServerRoutingHistory.SavedAssignments.SecondaryPaused==paused,"original assignments, including paused state, can be resumed");
+            Check(!s.DualVpnSelectionEnabled&&s.LastConnectedProfileId!="fixture-xray","doesn't report a connection that was never made");
+        }
+    }
+
+
+    [STAThread] public static int Main(string[] args){try{string output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);RestoreAndResume();SingleXray();FailuresAndMissing(output);Transfer(output);RetiredTransfer(output);Ui();NativeFixtures(output);Console.WriteLine("MultiServerRoutingHistoryTests: "+checks+" assertions passed; private state/transfer and unshown WPF only, no personal save, network changes or TUN.");return 0;}catch(Exception error){Console.Error.WriteLine("Checks="+checks+" "+error);return 1;}}
 }
