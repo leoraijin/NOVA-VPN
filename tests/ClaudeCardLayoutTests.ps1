@@ -73,6 +73,10 @@ try {
     $server = Find-Control $inline 'ClaudeServerSelection'
     $add = Find-Control $inline 'ClaudeAddExecutable'
     $apply = Find-Control $inline 'ClaudeApplyServer'
+    $optional = Find-Control $inline 'ClaudeOptionalBrowser'
+    if ($apply.Content -ne 'Применить настройки' -or $optional.IsExpanded -or $optional.Header -notmatch 'необязательно') {
+        throw 'Apply action or optional browser section is unclear'
+    }
     if (!$retry.IsEnabled -or !$server.IsEnabled -or !$add.IsEnabled -or $apply.IsEnabled) {
         throw 'Retry and editing must work offline while applying stays disabled'
     }
@@ -80,6 +84,30 @@ try {
     $type.GetField('claudeUnavailable',$instance).SetValue($window,$false)
     $type.GetField('updateClaudeCard',$instance).GetValue($window).Invoke()
     if ($retry.Parent.Visibility -ne [Windows.Visibility]::Collapsed) { throw 'Service retry stayed visible after reconnection' }
+
+    $realExe = [IO.Path]::GetFullPath($AssemblyPath)
+    $configured = Build-Type 'VpnOnlySnapshot' @((Parse-Enum 'VpnOnlyStatus' 'Disabled'), '', [string[]]@($realExe), [int]0, $false)
+    $inactive = Build-Type 'ClaudeControlState' @($true,$false,$configured,(Parse-Enum 'ClaudeExitStatus' 'Disabled'),$null,$null,$emptyHistory,$null,[int]0)
+    $type.GetField('claudeReply',$instance).SetValue($window,(Build-Type 'ClaudeControlReply' @([Guid]::NewGuid(),[long]1,$inactive,'')))
+    $profile = New-Object NovaVpn.VpnProfile
+    $profile.Name = 'Synthetic VPN'
+    $profile.Server = '192.0.2.1'
+    $profile.Protocol = 'vless'
+    $profile.Port = 443
+    $state.Profiles.Add($profile)
+    $state.Routing.MultiServer = $null
+    $state.MultiServerRoutingHistory = $null
+    $state.SelectedProfileId = $profile.Id
+    $method = $type.GetMethod('CreateClaudeEditor',$instance)
+    $parameters = [object[]]@($window,$false,$null)
+    $editor = $method.Invoke($window,$parameters)
+    $editor.Measure([Windows.Size]::new(460,380))
+    $editor.Arrange([Windows.Rect]::new(0,0,460,380))
+    $modalApply = Find-Control $editor 'ClaudeApplyServer'
+    $point = $modalApply.TranslatePoint([Windows.Point]::new(0,0),$editor)
+    if (!$modalApply.IsEnabled -or $point.Y + $modalApply.ActualHeight -gt $editor.ActualHeight) {
+        throw "A non-browser selection must enable apply in the fixed footer (enabled=$($modalApply.IsEnabled), bottom=$($point.Y + $modalApply.ActualHeight), height=$($editor.ActualHeight), hint=$((Find-Control $editor 'ClaudeApplyHint').Text))."
+    }
 
     $requestId = [Guid]::NewGuid()
     $frameType = $assembly.GetType('NovaVpn.GuardControlFrame')

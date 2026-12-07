@@ -199,16 +199,21 @@ public sealed partial class MainWindow
         apps.TextWrapping = TextWrapping.Wrap;
         apps.Margin = new Thickness(0, 4, 0, 0);
         details.Children.Add(apps);
-        var edit = SmallButton("Сервер и приложения");
+        var edit = SmallButton("Настроить режим Claude");
         edit.Margin = new Thickness(0, 8, 0, 0);
         edit.HorizontalAlignment = HorizontalAlignment.Left;
         edit.Click += delegate { ShowClaudeSettings(); };
         var actions = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var openSite = VpnOnlyButton(actions, "Открыть Claude");
-        openSite.Click += delegate
+        var launch = VpnOnlyButton(actions, "Открыть Claude");
+        launch.Click += delegate
         {
-            var browsers = claudeReply?.State?.Protection.Applications?.Where(ClaudeClientLauncher.IsBrowser).ToArray();
-            if (browsers?.Length == 1) LaunchClaude(browsers[0], ClaudeClientKind.Website);
+            var programs = claudeReply?.State?.Protection.Applications;
+            string desktop = programs?.FirstOrDefault(ClaudeClientLauncher.IsDesktop);
+            string code = programs?.FirstOrDefault(ClaudeClientLauncher.IsCode);
+            string browser = programs?.FirstOrDefault(ClaudeClientLauncher.IsBrowser);
+            string image = desktop ?? code ?? browser;
+            if (image != null) LaunchClaude(image, desktop != null ? ClaudeClientKind.Desktop :
+                code != null ? ClaudeClientKind.Code : ClaudeClientKind.Website);
             else ShowClaudeSettings();
         };
         details.Children.Add(actions);
@@ -271,10 +276,10 @@ public sealed partial class MainWindow
                 (mode?.Approved != null ? "\nСервер · " + (FindClaudeProfile(mode.Approved.ProfileId)?.Name ?? "профиль недоступен") : "");
             apps.Text = mode?.Protection.Applications?.Count > 0
                 ? String.Join(", ", mode.Protection.Applications.Select(Path.GetFileName))
-                : "Выберите Claude Desktop, браузер или программу для API.";
+                : "Откройте настройки, чтобы найти Claude на этом ПК.";
             edit.Visibility = inlineSetup.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-            openSite.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
-            openSite.IsEnabled = !claudeUnavailable && mode?.ProxyPort > 0;
+            launch.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
+            launch.IsEnabled = !claudeUnavailable && mode?.ProxyPort > 0;
             refreshInline?.Invoke();
         };
 
@@ -331,7 +336,7 @@ public sealed partial class MainWindow
         claudeEditor = window;
         var panel = CreateClaudeEditor(window, false, out var refresh);
         updateClaudeEditor = refresh;
-        window.Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        window.Content = panel;
         window.Closed += delegate { updateClaudeEditor = null; claudeEditor = null; };
         window.Show();
     }
@@ -340,15 +345,16 @@ public sealed partial class MainWindow
     {
         var mode = claudeReply?.State;
         var pathList = mode?.Protection.Applications?.ToList() ?? new List<string>();
-        bool inheritedApps = mode != null, appsEdited = false;
+        bool inheritedApps = mode?.Available == true || pathList.Count != 0, appsEdited = false, applying = false;
+        string detectedDesktop = null, detectedCode = null;
         Action refreshEditor = null;
         var panel = new StackPanel { Margin = inline ? new Thickness(0, 12, 0, 0) : new Thickness(20) };
-        panel.Name = inline ? "ClaudeInlineSettings" : "ClaudeSettingsPanel";
+        var shell = new DockPanel { Name = inline ? "ClaudeInlineSettings" : "ClaudeSettingsPanel" };
         var offline = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
         var retry = VpnOnlyButton(offline, "Проверить службу");
         retry.Name = "ClaudeRetryStatus";
         retry.Click += async delegate { await SendClaudeAsync(ClaudeCommand.Status); };
-        var hint = T("Можно выбрать сервер и программы. Чтобы применить настройки, NOVA должна получить ответ от службы TrafficGuard.", 12, Muted);
+        var hint = T("Служба защиты недоступна. Настройки можно выбрать сейчас и применить после восстановления связи со службой.", 12, Muted);
         hint.TextWrapping = TextWrapping.Wrap;
         hint.Margin = new Thickness(0, 0, 0, 8);
         panel.Children.Add(hint);
@@ -365,8 +371,6 @@ public sealed partial class MainWindow
         var restore = VpnOnlyButton(choices, "Вернуться к закреплённому IP");
         var accept = VpnOnlyButton(choices, "Использовать этот IP");
         var disable = VpnOnlyButton(choices, "Выключить режим");
-        panel.Children.Add(choices);
-
         panel.Children.Add(T("VPN-сервер", 14, TextColor, FontWeights.SemiBold));
         var profiles = state.Profiles.Where(item => !item.RetiredFromSubscription && Guid.TryParse(item.Id, out _) &&
             String.IsNullOrWhiteSpace(item.RawJson) && String.IsNullOrWhiteSpace(item.EffectivePortableOutboundJson) &&
@@ -401,39 +405,83 @@ public sealed partial class MainWindow
         };
 
         panel.Children.Add(T("Программы", 14, TextColor, FontWeights.SemiBold));
-        var explanation = T("Для сайта выделите отдельный браузер. Для Claude Desktop и Claude Code добавьте их .exe. После подтверждения IP выберите программу из списка и запустите её здесь.", 12, Muted);
+        var explanation = T("NOVA подставит путь к установленному Claude. При необходимости можно выбрать файл вручную.", 12, Muted);
         explanation.TextWrapping = TextWrapping.Wrap;
         explanation.Margin = new Thickness(0, 6, 0, 8);
         panel.Children.Add(explanation);
 
         var protectedPaths = new ListBox
         {
-            ItemsSource = pathList.ToArray(), MinHeight = 54, MaxHeight = 135,
+            Name = "ClaudeProtectedPaths", ItemsSource = pathList.ToArray(), MinHeight = 38, MaxHeight = 100,
             Background = new SolidColorBrush(Surface2), Foreground = new SolidColorBrush(TextColor),
             BorderBrush = new SolidColorBrush(BorderColor), Margin = new Thickness(0, 0, 0, 8)
         };
         panel.Children.Add(protectedPaths);
-        var installed = new ComboBox { DisplayMemberPath = nameof(ApplicationEntry.Name), MinWidth = 180, Width = 220, Margin = new Thickness(0, 0, 8, 8) };
         var editor = new WrapPanel();
-        editor.Children.Add(installed);
-        var addApplication = VpnOnlyButton(editor, "Добавить из списка");
-        var addBrowser = VpnOnlyButton(editor, "Добавить браузер / .exe");
-        addBrowser.Name = "ClaudeAddExecutable";
+        var findClaude = VpnOnlyButton(editor, "Найти Claude");
+        findClaude.Name = "ClaudeFindInstalled";
+        var addExecutable = VpnOnlyButton(editor, "Указать .exe");
+        addExecutable.Name = "ClaudeAddExecutable";
         var remove = VpnOnlyButton(editor, "Убрать выбранное");
         panel.Children.Add(editor);
         var launchers = new WrapPanel();
-        var openWebsite = VpnOnlyButton(launchers, "Открыть сайт");
         var openDesktop = VpnOnlyButton(launchers, "Claude Desktop");
         var openCode = VpnOnlyButton(launchers, "Claude Code");
-        openWebsite.Click += delegate { LaunchClaude(protectedPaths.SelectedItem as string, ClaudeClientKind.Website); };
-        openDesktop.Click += delegate { LaunchClaude(protectedPaths.SelectedItem as string, ClaudeClientKind.Desktop); };
-        openCode.Click += delegate { LaunchClaude(protectedPaths.SelectedItem as string, ClaudeClientKind.Code); };
+        IEnumerable<string> AppliedPaths() => claudeReply?.State?.Protection.Applications ?? (IEnumerable<string>)Array.Empty<string>();
+        string AppliedProgram(Func<string, bool> matches)
+        {
+            string selected = protectedPaths.SelectedItem as string;
+            var paths = AppliedPaths();
+            if (selected != null && matches(selected) && File.Exists(selected) && paths.Contains(selected, StringComparer.OrdinalIgnoreCase))
+                return selected;
+            return paths.FirstOrDefault(path => matches(path) && File.Exists(path));
+        }
+        openDesktop.Click += delegate { LaunchClaude(AppliedProgram(ClaudeClientLauncher.IsDesktop), ClaudeClientKind.Desktop); };
+        openCode.Click += delegate { LaunchClaude(AppliedProgram(ClaudeClientLauncher.IsCode), ClaudeClientKind.Code); };
         panel.Children.Add(launchers);
-        var apply = SmallButton("Проверить VPN-сервер");
+
+        var browserRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var browsers = new ComboBox { DisplayMemberPath = nameof(ApplicationEntry.Name), Width = 190, Margin = new Thickness(0, 0, 8, 8) };
+        browserRow.Children.Add(browsers);
+        var addBrowser = VpnOnlyButton(browserRow, "Добавить браузер");
+        var openWebsite = VpnOnlyButton(browserRow, "Открыть сайт");
+        openWebsite.Click += delegate { LaunchClaude(AppliedProgram(ClaudeClientLauncher.IsBrowser), ClaudeClientKind.Website); };
+        var browserOptions = new Expander { Name = "ClaudeOptionalBrowser", Header = "Сайт в браузере (необязательно)",
+            Foreground = new SolidColorBrush(TextColor), Content = browserRow, Margin = new Thickness(0, 6, 0, 0) };
+
+        var otherRow = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var otherApps = new ComboBox { DisplayMemberPath = nameof(ApplicationEntry.Name), Width = 190, Margin = new Thickness(0, 0, 8, 8) };
+        otherRow.Children.Add(otherApps);
+        var addApplication = VpnOnlyButton(otherRow, "Добавить приложение");
+        var otherOptions = new Expander { Header = "Другие приложения", Foreground = new SolidColorBrush(TextColor),
+            Content = otherRow, Margin = new Thickness(0, 6, 0, 0) };
+
+        var footer = new StackPanel { Margin = inline ? new Thickness(0, 8, 0, 8) : new Thickness(20, 6, 20, 16) };
+        footer.Children.Add(choices);
+        var apply = PrimaryButton("Применить настройки", 174);
         apply.Name = "ClaudeApplyServer";
-        apply.Margin = new Thickness(0, 12, 0, 0);
-        apply.HorizontalAlignment = HorizontalAlignment.Left;
-        panel.Children.Add(apply);
+        apply.HorizontalAlignment = HorizontalAlignment.Stretch;
+        footer.Children.Add(apply);
+        var applyHint = T("", 12, Muted);
+        applyHint.Name = "ClaudeApplyHint";
+        applyHint.TextWrapping = TextWrapping.Wrap;
+        applyHint.Margin = new Thickness(0, 6, 0, 0);
+        footer.Children.Add(applyHint);
+        if (inline)
+        {
+            panel.Children.Add(footer);
+            panel.Children.Add(browserOptions);
+            panel.Children.Add(otherOptions);
+            shell.Children.Add(panel);
+        }
+        else
+        {
+            panel.Children.Add(browserOptions);
+            panel.Children.Add(otherOptions);
+            DockPanel.SetDock(footer, Dock.Bottom);
+            shell.Children.Add(footer);
+            shell.Children.Add(new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        }
 
         void RefreshPaths()
         {
@@ -454,15 +502,23 @@ public sealed partial class MainWindow
             { Toast(LogSanitizer.Sanitize(error.Message), Warning); }
         }
 
-        addApplication.Click += delegate
+        addBrowser.Click += delegate
         {
-            if (installed.SelectedItem is ApplicationEntry entry)
+            if (browsers.SelectedItem is ApplicationEntry entry)
             {
                 appsEdited = true;
                 AddPath(entry.ExecutablePath);
             }
         };
-        addBrowser.Click += delegate
+        addApplication.Click += delegate
+        {
+            if (otherApps.SelectedItem is ApplicationEntry entry)
+            {
+                appsEdited = true;
+                AddPath(entry.ExecutablePath);
+            }
+        };
+        addExecutable.Click += delegate
         {
             var dialog = new OpenFileDialog { Filter = "Программы Windows (*.exe)|*.exe", CheckFileExists = true };
             if (dialog.ShowDialog(owner) == true)
@@ -482,9 +538,14 @@ public sealed partial class MainWindow
         };
         apply.Click += async delegate
         {
-            apply.IsEnabled = false;
-            await SendClaudeAsync(ClaudeCommand.Select, pathList.ToArray(), (servers.SelectedItem as ComboBoxItem)?.Tag as VpnProfile,
-                ipv4.IsChecked == true, ipv6.IsChecked == true);
+            applying = true;
+            refreshEditor();
+            try
+            {
+                await SendClaudeAsync(ClaudeCommand.Select, pathList.ToArray(), (servers.SelectedItem as ComboBoxItem)?.Tag as VpnProfile,
+                    ipv4.IsChecked == true, ipv6.IsChecked == true);
+            }
+            finally { applying = false; refreshEditor(); }
         };
         accept.Click += async delegate
         {
@@ -521,6 +582,7 @@ public sealed partial class MainWindow
                 {
                     pathList.Clear();
                     pathList.AddRange(current.Protection.Applications);
+                    MergeDetectedPrograms();
                     protectedPaths.ItemsSource = pathList.ToArray();
                 }
             }
@@ -536,14 +598,24 @@ public sealed partial class MainWindow
                 AppsPresent(current.Protection.Applications);
             disable.Visibility = current?.Active == true ? Visibility.Visible : Visibility.Collapsed;
             disable.IsEnabled = available;
-            var selectedImage = protectedPaths.SelectedItem as string;
-            bool canLaunch = available && current.ProxyPort > 0 && selectedImage != null &&
-                current.Protection.Applications.Contains(selectedImage, StringComparer.OrdinalIgnoreCase);
-            launchers.Visibility = available && current.ProxyPort > 0 ? Visibility.Visible : Visibility.Collapsed;
-            openWebsite.IsEnabled = canLaunch && ClaudeClientLauncher.IsBrowser(selectedImage);
-            openDesktop.IsEnabled = openCode.IsEnabled = canLaunch && !openWebsite.IsEnabled;
-            apply.IsEnabled = available && servers.SelectedItem != null &&
-                pathList.Count != 0 && (ipv4.IsChecked == true || ipv6.IsChecked == true);
+            bool canLaunch = available && current.ProxyPort > 0;
+            openWebsite.Visibility = canLaunch && AppliedProgram(ClaudeClientLauncher.IsBrowser) != null ? Visibility.Visible : Visibility.Collapsed;
+            openDesktop.Visibility = canLaunch && AppliedProgram(ClaudeClientLauncher.IsDesktop) != null ? Visibility.Visible : Visibility.Collapsed;
+            openCode.Visibility = canLaunch && AppliedProgram(ClaudeClientLauncher.IsCode) != null ? Visibility.Visible : Visibility.Collapsed;
+            addBrowser.IsEnabled = browsers.SelectedItem != null;
+            addApplication.IsEnabled = otherApps.SelectedItem != null;
+            remove.IsEnabled = protectedPaths.SelectedItem is string;
+            apply.Content = applying ? "Применяем…" : "Применить настройки";
+            apply.IsEnabled = !applying && available && servers.SelectedItem != null &&
+                AppsPresent(pathList) && (ipv4.IsChecked == true || ipv6.IsChecked == true);
+            applyHint.Text = applying ? "Проверяем сервер и выходной IP." :
+                !available ? "После ответа службы защиты кнопка станет доступна." :
+                confirmation ? "Подтвердите IP или выберите другой сервер и примените настройки ещё раз." :
+                servers.SelectedItem == null ? "Выберите VPN-сервер." :
+                pathList.Count == 0 ? "Найдите Claude или укажите его .exe." :
+                !AppsPresent(pathList) ? "Один из путей недоступен. Обновите путь к приложению." :
+                ipv4.IsChecked != true && ipv6.IsChecked != true ? "Выберите IPv4 или IPv6." :
+                "NOVA проверит сервер и попросит подтвердить выходной IP, если это нужно.";
             var alternatives = current?.History.Where(pin => FindClaudeProfile(pin.ProfileId) != null).ToArray() ?? Array.Empty<ClaudeExitPin>();
             if (!displayedHistory.SequenceEqual(alternatives))
             {
@@ -559,34 +631,75 @@ public sealed partial class MainWindow
         servers.SelectionChanged += delegate { refreshEditor?.Invoke(); };
         ipv4.Click += delegate { refreshEditor?.Invoke(); };
         ipv6.Click += delegate { refreshEditor?.Invoke(); };
-        bool catalogLoading = false;
-        panel.Loaded += async delegate
+        browsers.SelectionChanged += delegate { refreshEditor?.Invoke(); };
+        otherApps.SelectionChanged += delegate { refreshEditor?.Invoke(); };
+        bool catalogLoading = false, catalogLoaded = false;
+        async Task DiscoverPrograms(bool force)
         {
-            if (catalogLoading) return;
+            if (catalogLoading || catalogLoaded && !force) return;
             catalogLoading = true;
+            findClaude.IsEnabled = false;
             try
             {
-                var catalog = await Task.Run(() =>
+                var found = await Task.Run(() =>
                 {
                     var items = ApplicationCatalog.Discover(null);
-                    string packaged = ClaudeClientLauncher.FindPackagedDesktop();
-                    if (packaged != null && !items.Any(item => String.Equals(item.ExecutablePath, packaged, StringComparison.OrdinalIgnoreCase)))
-                        items.Insert(0, new ApplicationEntry { Name = "Claude Desktop", ExecutablePath = packaged, Source = "Установлено в Windows" });
-                    return items;
+                    return (desktop: ClaudeClientLauncher.FindInstalledDesktop(items),
+                        code: ClaudeClientLauncher.FindInstalledCode(items),
+                        browsers: items.Where(item => ClaudeClientLauncher.IsBrowser(item.ExecutablePath)).ToArray(),
+                        other: items.Where(item => !ClaudeClientLauncher.IsBrowser(item.ExecutablePath)).ToArray());
                 });
-                if (!panel.IsLoaded) { catalogLoading = false; return; }
-                installed.ItemsSource = catalog;
-                if (pathList.Count == 0)
-                    foreach (var application in catalog.Where(entry => new[] { "Claude.exe", "ClaudeCode.exe", "claude-code.exe" }
-                        .Contains(Path.GetFileName(entry.ExecutablePath), StringComparer.OrdinalIgnoreCase))) AddPath(application.ExecutablePath);
+                if (!panel.IsLoaded) return;
+                catalogLoaded = true;
+                detectedDesktop = found.desktop;
+                detectedCode = found.code;
+                browsers.ItemsSource = found.browsers;
+                otherApps.ItemsSource = found.other;
+                if (force || !appsEdited)
+                {
+                    if (force) appsEdited = true;
+                    MergeDetectedPrograms();
+                    RefreshPaths();
+                }
+                if (force && detectedDesktop == null && detectedCode == null)
+                    Toast("NOVA не нашла Claude автоматически. Укажите его .exe.", Warning);
             }
             catch (Exception error) when (error is IOException || error is UnauthorizedAccessException)
             {
-                installed.IsEnabled = false;
+                if (force) Toast("Не удалось прочитать список программ Windows.", Warning);
             }
-        };
+            finally
+            {
+                catalogLoading = false;
+                findClaude.IsEnabled = true;
+            }
+        }
+
+        void MergeDetectedPrograms()
+        {
+            Adopt(detectedDesktop, ClaudeClientLauncher.IsDesktop);
+            Adopt(detectedCode, ClaudeClientLauncher.IsCode);
+            void Adopt(string detected, Func<string, bool> matches)
+            {
+                if (detected == null || pathList.Any(path => matches(path) && File.Exists(path))) return;
+                var draft = pathList.Where(path => !matches(path)).Concat(new[] { detected }).ToArray();
+                try
+                {
+                    var normalized = VpnOnlyAppPolicy.NormalizeApplications(draft);
+                    pathList.Clear();
+                    pathList.AddRange(normalized);
+                }
+                catch (Exception error) when (error is FormatException || error is ArgumentException || error is NotSupportedException)
+                {
+                    Toast(LogSanitizer.Sanitize(error.Message), Warning);
+                }
+            }
+        }
+
+        panel.Loaded += async delegate { await DiscoverPrograms(false); };
+        findClaude.Click += async delegate { await DiscoverPrograms(true); };
         refresh = refreshEditor;
         refreshEditor();
-        return panel;
+        return shell;
     }
 }

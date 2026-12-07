@@ -21,6 +21,9 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 30),
+            "В режиме Claude появилась заметная кнопка «Применить настройки» и автоматический поиск установленного Claude.",
+            "Сайт в браузере настраивается отдельно и по желанию."),
         new ReleaseNoteEntry(new Version(2, 6, 29),
             "Импорт Xray сохраняет серверы VLESS с Finalmask и нестандартным шифрованием.",
             "Для таких серверов NOVA запускает Xray поверх штатной маршрутизации sing-box в режиме одного VPN."),

@@ -20,9 +20,41 @@ internal static class ClaudeClientLauncher
 
     internal static bool IsBrowser(string image) => browserNames.Contains(Path.GetFileName(image), StringComparer.OrdinalIgnoreCase);
 
-    internal static string FindPackagedDesktop()
+    internal static bool IsCode(string image)
     {
-        const string family = "AnthropicPBC.Claude_fnn82j28hfe8t";
+        if (String.IsNullOrEmpty(image)) return false;
+        string file = Path.GetFileName(image);
+        return new[] { "ClaudeCode.exe", "claude-code.exe" }.Contains(file, StringComparer.OrdinalIgnoreCase) ||
+            String.Equals(image, NativeCodePath(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static bool IsDesktop(string image) => !IsCode(image) &&
+        new[] { "Claude.exe", "ClaudeDesktop.exe" }.Contains(Path.GetFileName(image), StringComparer.OrdinalIgnoreCase);
+
+    internal static string FindInstalledDesktop(IEnumerable<ApplicationEntry> catalog)
+    {
+        return FindPackagedDesktop() ??
+            catalog.FirstOrDefault(item => IsDesktop(item.ExecutablePath) && File.Exists(item.ExecutablePath))?.ExecutablePath ??
+            new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "AnthropicClaude", "Claude.exe"),
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs", "Claude", "Claude.exe") }
+                .FirstOrDefault(File.Exists);
+    }
+
+    internal static string FindInstalledCode(IEnumerable<ApplicationEntry> catalog)
+    {
+        string native = NativeCodePath();
+        return File.Exists(native) ? native :
+            catalog.FirstOrDefault(item => IsCode(item.ExecutablePath) && File.Exists(item.ExecutablePath))?.ExecutablePath;
+    }
+
+    private static string NativeCodePath() => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        ".local", "bin", "claude.exe");
+
+    internal static string FindPackagedDesktop() =>
+        FindPackagedDesktop("AnthropicPBC.Claude_fnn82j28hfe8t") ?? FindPackagedDesktop("Claude_pzs8sxrjxfjjc");
+
+    private static string FindPackagedDesktop(string family)
+    {
         uint count = 0, characters = 0;
         if (GetPackagesByPackageFamily(family, ref count, IntPtr.Zero, ref characters, IntPtr.Zero) != 122 ||
             count == 0 || count > 64 || characters == 0 || characters > 16384) return null;
@@ -39,8 +71,8 @@ internal static class ClaudeClientLauncher
                 if (GetPackagePathByFullName(fullName, ref length, null) != 122 || length == 0 || length > 32768) continue;
                 var directory = new StringBuilder(checked((int)length));
                 if (GetPackagePathByFullName(fullName, ref length, directory) != 0) continue;
-                string image = Path.Combine(directory.ToString(), "app", "Claude.exe");
-                if (File.Exists(image)) return image;
+                foreach (string image in new[] { Path.Combine(directory.ToString(), "app", "Claude.exe"), Path.Combine(directory.ToString(), "Claude.exe") })
+                    if (File.Exists(image)) return image;
             }
             return null;
         }
