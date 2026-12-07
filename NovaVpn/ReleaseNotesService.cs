@@ -21,6 +21,8 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 32),
+            "Исправлена ошибка SslProtocolType при проверке выходного IP и защищённого DNS в режиме Claude."),
         new ReleaseNoteEntry(new Version(2, 6, 31),
             "Импортированные серверы сразу видны сверху вкладки «Серверы». Повторный импорт Xray открывает сохранённые профили без создания копий.",
             "В режиме Claude можно выбрать совместимый Xray VLESS-сервер с Finalmask или дополнительным шифрованием."),

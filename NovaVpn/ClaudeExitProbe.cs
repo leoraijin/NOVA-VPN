@@ -45,7 +45,9 @@ internal static class ClaudeExitProbe
         using (var stream = new NetworkStream(socket, false))
         using (var tls = new SslStream(stream))
         {
-            await tls.AuthenticateAsClientAsync(host, null, SslProtocols.None, false).ConfigureAwait(false);
+            // The desktop and service can run under the legacy .NET Framework target,
+            // which rejects SslProtocols.None before starting the handshake.
+            await tls.AuthenticateAsClientAsync(host, null, SslProtocols.Tls12, false).ConfigureAwait(false);
             byte[] request = Encoding.ASCII.GetBytes("GET " + path + " HTTP/1.0\r\nHost: " + host +
                 "\r\nAccept: " + accept + "\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
             await tls.WriteAsync(request, 0, request.Length, token).ConfigureAwait(false);
