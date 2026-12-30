@@ -170,6 +170,18 @@ public static class OwnedCoreProcess
             if (GameDiscoveryService.IsInside(path, runtime) && Path.GetExtension(path) == ".json") File.Delete(path);
         } catch (IOException) { } catch (UnauthorizedAccessException) { }
     }
+    internal static Microsoft.Win32.SafeHandles.SafeFileHandle AttachOpenVpnJob(Process child)
+    {
+        var handle=new Microsoft.Win32.SafeHandles.SafeFileHandle(CreateJobObject(IntPtr.Zero,null),true);
+        var limits=new ExtendedLimits();limits.Basic.LimitFlags=0x2000;
+        if(handle.IsInvalid || !SetInformationJobObject(handle.DangerousGetHandle(),9,ref limits,(uint)Marshal.SizeOf(limits)) ||
+           !AssignProcessToJobObject(handle.DangerousGetHandle(),child.Handle)){
+            handle.Dispose();
+            throw new InvalidOperationException("Не удалось привязать процесс OpenVPN.");
+        }
+        return handle;
+    }
+
     private static void CreateOwnedJob()
     {
         job = CreateJobObject(IntPtr.Zero, null);

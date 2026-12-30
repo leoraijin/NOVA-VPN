@@ -278,6 +278,9 @@
 	<Compile Include="NovaVpn\ZapretRoutingTransitionService.cs" />
     <Compile Include="NovaVpn\ZapretManager.cs" />
     <Compile Include="NovaVpn\ZapretStrategySelection.cs" />
+    <Compile Include="NovaVpn\OpenVpnProfile.cs" />
+    <Compile Include="NovaVpn\OpenVpnSession.cs" />
+    <Compile Include="NovaVpn\MainWindow.OpenVpn.cs" />
     <Compile Include="NovaVpn\VpnProfile.cs" />
     <Compile Include="NovaVpn\XrayInterop.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />

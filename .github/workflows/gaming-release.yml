@@ -42,6 +42,33 @@ jobs:
           Expand-Archive -LiteralPath $archive -DestinationPath work/stable-runtime
           python tests/Run-ExitMatrix.py --windows-tun --fixture work/wintun-test-fixture/scripts/test_dual_exit_loopback.py --sing-box work/stable-runtime/core/sing-box.exe --reality work/stable-runtime/core/reality-client.exe --workdir work/test-exit-matrix
           if ($LASTEXITCODE -ne 0) { throw 'Wintun exit matrix failed' }
+  openvpn-check:
+    if: github.event_name != 'workflow_dispatch' || !inputs.tun_only
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check signed OpenVPN, import, TCP and UDP on an isolated adapter
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $msbuild = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
+          $csc = Join-Path (Split-Path $msbuild) 'Roslyn\csc.exe'
+          ./scripts/Build-Review.ps1 -Release -VpnOnlyBeta -CompilerPath $csc -OutputPath (Join-Path $PWD 'bin/Release')
+          if ($LASTEXITCODE) { throw 'Compilation failed' }
+          $f="$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          & $csc /nologo /langversion:latest /out:bin/Release/OpenVpnTests.exe '/reference:bin/Release/NOVA VPN.exe' "/reference:$f/WPF/PresentationFramework.dll" "/reference:$f/WPF/PresentationCore.dll" "/reference:$f/WPF/WindowsBase.dll" "/reference:$f/System.Xaml.dll" tests/OpenVpnImportTests.cs
+          if ($LASTEXITCODE) { throw 'Test compilation failed' }
+          Invoke-WebRequest 'https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi' -OutFile engine.msi
+          $sig = Get-AuthenticodeSignature engine.msi
+          if ((Get-FileHash engine.msi).Hash -ne '77B20C83628280422CA04D8979FF61E5871592283231B258EEC63AFD1E8F3BC3' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike 'CN=OpenVPN Inc.,*') { throw 'Unexpected MSI' }
+          $result = Start-Process msiexec.exe -ArgumentList '/i engine.msi /qn /norestart ADDLOCAL=OpenVPN,Drivers,Drivers.OvpnDco,Drivers.TAPWindows6,OpenSSL' -WindowStyle Hidden -Wait -PassThru
+          if ($result.ExitCode -notin @(0,3010)) { throw "Engine install failed $($result.ExitCode)" }
+          $bin = Join-Path $env:ProgramFiles 'OpenVPN/bin'
+          if ((Get-FileHash "$bin/openssl.exe").Hash -ne '8321B3F08C3DF22B0215080278925992EF8CBC7B2F8E85B61908E5689E26B06F') { throw 'Unexpected fixture tool' }
+          & 'bin/Release/OpenVpnTests.exe' $bin --runner-tun
+          if ($LASTEXITCODE) { throw 'Windows OpenVPN adapter test failed' }
   build:
     if: github.event_name != 'workflow_dispatch' || !inputs.tun_only
     runs-on: windows-2022
@@ -304,7 +331,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Candidate clean install failed' }
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish
-    needs: [build, verify-clean-install]
+    needs: [build, verify-clean-install, openvpn-check]
     runs-on: windows-2022
     permissions:
       contents: write

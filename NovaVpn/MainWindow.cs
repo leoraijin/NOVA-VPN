@@ -878,6 +878,7 @@ public sealed partial class MainWindow : Window
         importConfigs.ToolTip = "Добавить серверы из файла с предварительным просмотром";
         importConfigs.Click += async delegate { if (!snapshotMode) await ImportFileAsync(); };
         headerActions.Children.Add(importConfigs);
+        headerActions.Children.Add(OpenVpnButton());
         var exportConfigs = SmallButton("Экспорт VPN-конфигов");
         exportConfigs.Margin = new Thickness(0, 0, 0, 8);
         exportConfigs.ToolTip = "Сохранить все серверы и ключи в один файл";
@@ -2617,6 +2618,7 @@ public sealed partial class MainWindow : Window
 		actions.Children.Add(addButton);
         var importFile = SmallButton("Импорт конфигов"); importFile.Name = "ServerConfigImport"; importFile.Margin = new Thickness(0, 6, 8, 0);
         importFile.Click += async delegate { await ImportFileAsync(); }; actions.Children.Add(importFile);
+        actions.Children.Add(OpenVpnButton());
         var qr = SmallButton("QR ▾"); qr.Margin = new Thickness(0, 6, 8, 0);
         var qrMenu = new ContextMenu(); qr.ContextMenu = qrMenu;
         foreach (var option in new[] { new[] { "С экрана", "screen" }, new[] { "Из изображения", "file" }, new[] { "Из буфера обмена", "clipboard" } })

@@ -21,6 +21,8 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 35),
+            "Добавлены импорт .ovpn и отдельное подключение через OpenVPN Community 2.7.10-I001 x64. Требуется установка движка. Правила разделения трафика NOVA в этом режиме не применяются."),
         new ReleaseNoteEntry(new Version(2, 6, 33),
             "На главной появилась кнопка «Режим Claude». Сайт и API Claude идут через назначенный VPN-2. При паузе дополнительных конфигов используется основной VPN."),
         new ReleaseNoteEntry(new Version(2, 6, 32),

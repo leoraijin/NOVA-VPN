@@ -128,10 +128,11 @@ public sealed partial class MainWindow
 
     private async Task ImportFileAsync()
     {
-        var file = new OpenFileDialog { Filter = "Экспорт VPN|*.json;*.yaml;*.yml;*.txt|Все файлы|*.*" };
+        var file = new OpenFileDialog { Filter = "VPN и OpenVPN|*.ovpn;*.json;*.yaml;*.yml;*.txt|OpenVPN (*.ovpn)|*.ovpn|Все файлы|*.*" };
         if (file.ShowDialog(this) != true) return;
         try
         {
+            if (string.Equals(Path.GetExtension(file.FileName), ".ovpn", StringComparison.OrdinalIgnoreCase)) { ShowOpenVpn(file.FileName); return; }
             if (new FileInfo(file.FileName).Length > 4 * 1024 * 1024) throw new FormatException("Файл импорта больше 4 МБ.");
             string text = File.ReadAllText(file.FileName, new UTF8Encoding(false, true));
             await ReviewAndApplyImportAsync(text);
