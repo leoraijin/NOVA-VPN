@@ -68,12 +68,42 @@ static class OpenVpnImportTests
         System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n=>
             n.OperationalStatus==System.Net.NetworkInformation.OperationalStatus.Up &&
             n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.ToString()==address));
+    // An Up NIC can expose a tentative address before Winsock accepts bind().
+    // Wait only on the two synthetic tunnel addresses, without changing DAD or routing.
+    static System.Net.Sockets.UdpClient BindFixtureClient(){
+        var local=new System.Net.IPEndPoint(System.Net.IPAddress.Parse("10.77.88.2"),0);
+        var timer=Stopwatch.StartNew();
+        string last=null;
+        while(timer.ElapsedMilliseconds<15000){
+            var nic=Adapter("10.77.88.2");
+            var addr=nic?.GetIPProperties().UnicastAddresses.FirstOrDefault(a=>a.Address.Equals(local.Address));
+            var state=addr?.DuplicateAddressDetectionState;
+            var stage=state?.ToString()??"waiting";
+            if(last!=stage){Console.WriteLine("fixture-client address state "+stage);last=stage;}
+            Check(state!=System.Net.NetworkInformation.DuplicateAddressDetectionState.Duplicate,"duplicate fixture address");
+            if(state==System.Net.NetworkInformation.DuplicateAddressDetectionState.Preferred){
+                var sock=new System.Net.Sockets.UdpClient(System.Net.Sockets.AddressFamily.InterNetwork);
+                try{
+                    sock.Client.Bind(local);
+                    Console.WriteLine("fixture-client bound in "+timer.ElapsedMilliseconds+" ms");
+                    return sock;
+                }catch(System.Net.Sockets.SocketException e){
+                    sock.Dispose();
+                    Console.Error.WriteLine("fixture-client bind Winsock="+e.NativeErrorCode);
+                    if(e.SocketErrorCode!=System.Net.Sockets.SocketError.AddressNotAvailable)throw;
+                }
+            }
+            Thread.Sleep(200);
+        }
+        throw new TimeoutException("fixture-client bind readiness");
+    }
     static void CheckTraffic(FixtureSignals server){
+        using var sock=BindFixtureClient();
         var clientNic=Adapter("10.77.88.2");
         var serverNic=Adapter("10.77.89.1");
         Check(clientNic!=null && serverNic!=null && clientNic.Id!=serverNic.Id,"distinct adapters");
         Console.WriteLine("Both expected tunnel addresses are up on separate interfaces");
-        using var sock=new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("10.77.88.2"),0));
+        Check(sock.Client.LocalEndPoint is System.Net.IPEndPoint ep && ep.Address.ToString()=="10.77.88.2","bound to client tunnel");
         sock.Client.SetSocketOption(System.Net.Sockets.SocketOptionLevel.IP,(System.Net.Sockets.SocketOptionName)31,
             System.Net.IPAddress.HostToNetworkOrder(clientNic.GetIPProperties().GetIPv4Properties().Index));
         // Not a local IP. Only the client's on-link /24 covers this destination.
@@ -89,7 +119,9 @@ static class OpenVpnImportTests
     [STAThread] static int Main(string[] args)
     {
         try{Run(args);return 0;}
-        catch(Exception e){Console.Error.WriteLine(e.GetBaseException().GetType().Name+" @ "+e.GetBaseException().StackTrace);return 1;}
+        catch(Exception e){
+            if(e.GetBaseException() is System.Net.Sockets.SocketException se)Console.Error.WriteLine("Lab Winsock="+se.NativeErrorCode);
+            Console.Error.WriteLine(e.GetBaseException().GetType().Name+" @ "+e.GetBaseException().StackTrace);return 1;}
     }
     static void Run(string[] args)
     {
