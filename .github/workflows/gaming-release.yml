@@ -307,6 +307,10 @@ jobs:
           retention-days: 14
           if-no-files-found: error
   verify-clean-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, upgrade-2634]
     needs: build
     runs-on: windows-2022
     timeout-minutes: 15
@@ -327,7 +331,14 @@ jobs:
           Expand-Archive -LiteralPath $archive.FullName -DestinationPath extracted
           $installers = @(Get-ChildItem extracted -File -Filter 'NOVA.VPN.Setup.*.exe')
           if ($installers.Count -ne 1) { throw 'Expected one Windows installer in the complete archive' }
-          powershell -NoProfile -STA -File tests/InstallerUpgradeIntegration.ps1 -CleanInstallOnly -CandidateInstaller $installers[0].FullName
+          if ('${{ matrix.scenario }}' -eq 'upgrade-2634') {
+            $baseline = 'NOVA.VPN.Setup.2.6.34.exe'
+            Invoke-WebRequest 'https://github.com/leoraijin/NOVA-VPN/releases/download/v2.6.34/NOVA.VPN.Setup.2.6.34.exe' -OutFile $baseline
+            if ((Get-FileHash -LiteralPath $baseline).Hash -ne '9BC7BE90F8DE58880EF7DD9AB08C019BE913E2E5BC867F83125167959725D45B') { throw '2.6.34 installer SHA-256 mismatch' }
+            powershell -NoProfile -STA -File tests/InstallerUpgradeIntegration.ps1 -BaselineInstaller $baseline -CandidateInstaller $installers[0].FullName -TestProfile
+          } else {
+            powershell -NoProfile -STA -File tests/InstallerUpgradeIntegration.ps1 -CleanInstallOnly -CandidateInstaller $installers[0].FullName
+          }
           if ($LASTEXITCODE -ne 0) { throw 'Candidate clean install failed' }
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish

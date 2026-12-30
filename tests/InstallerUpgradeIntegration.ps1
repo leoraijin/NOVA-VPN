@@ -1,6 +1,7 @@
 param(
     [string]$BaselineInstaller,
     [Parameter(Mandatory)][string]$CandidateInstaller,
+    [switch]$TestProfile,
     [switch]$CleanInstallOnly
 )
 
@@ -73,6 +74,10 @@ if ($CleanInstallOnly) {
 if (!$BaselineInstaller) { throw 'BaselineInstaller is required to verify an upgrade.' }
 
 Install-Package $BaselineInstaller ''
+if ($TestProfile) {
+    powershell -NoProfile -STA -File "$PSScriptRoot\UpgradeProfileFixture.ps1" -Mode Seed
+    if ($LASTEXITCODE) { throw 'Unable to seed the legacy client profile' }
+}
 New-Item -ItemType Directory -Path $profile -Force | Out-Null
 $sentinel = Join-Path $profile 'installer-upgrade-sentinel.txt'
 Set-Content -LiteralPath $sentinel -Value 'preserve user profile' -Encoding ASCII
@@ -80,4 +85,8 @@ $before = @(Get-ChildItem -LiteralPath $profile -File -Recurse -Force | Get-File
 Install-Package $CandidateInstaller $target
 $after = @(Get-ChildItem -LiteralPath $profile -File -Recurse -Force | Get-FileHash | Sort-Object Path)
 if (Compare-Object $before $after -Property Path,Hash) { throw 'Upgrade modified user profile data.' }
+if ($TestProfile) {
+    powershell -NoProfile -STA -File "$PSScriptRoot\UpgradeProfileFixture.ps1" -Mode Verify
+    if ($LASTEXITCODE) { throw 'Upgrade lost legacy profile or routing preferences' }
+}
 

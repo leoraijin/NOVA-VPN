@@ -13,7 +13,7 @@ namespace NovaVpn;
 
 internal sealed class OpenVpnSession : IDisposable
 {
-    internal const string Download = "https://openvpn.net/community/";
+    internal const string Download = "https://swupdate.openvpn.org/community/releases/OpenVPN-2.7.10-I001-amd64.msi";
     internal const string Required = "Установите OpenVPN Community 2.7.10-I001 x64 с драйвером и стандартным каталогом установки.";
     readonly string signal = @"Global\NOVA.OpenVPN." + Guid.NewGuid().ToString("N");
     EventWaitHandle exit;

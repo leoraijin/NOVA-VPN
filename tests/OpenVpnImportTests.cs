@@ -12,9 +12,79 @@ static class OpenVpnImportTests
 {
     const BindingFlags Hidden=BindingFlags.Instance|BindingFlags.NonPublic;
     static Type Get(string type)=>typeof(OpenVpnProfile).Assembly.GetType("NovaVpn."+type,true);
-    static void Check(bool success,string what){if(!success)throw new Exception(what);}
+    static void Check(bool success,string what){
+        if(!success){Console.Error.WriteLine("Lab assertion failed: "+what);throw new Exception(what);}
+    }
     static void Reject(string text){
         try{OpenVpnProfile.Parse(text);throw new Exception("Unsafe input accepted");}catch(FormatException){}
+    }
+    // Only the synthetic, loopback-only process pair is observed. Never echo log text.
+    sealed class FixtureSignals
+    {
+        readonly string role;
+        public volatile bool Ready, PeerId, DataV2Missing;
+        readonly System.Collections.Generic.HashSet<string> once=new System.Collections.Generic.HashSet<string>();
+        public FixtureSignals(string value){role=value;}
+        public void Observe(object sender,DataReceivedEventArgs args){
+            string s=args.Data;
+            if(string.IsNullOrEmpty(s))return;
+            lock(once){
+                void Stage(string name){if(once.Add(name))Console.WriteLine(role+" "+name);}
+                if(s.Contains("Initialization Sequence Completed")){Ready=true;Stage("ready");}
+                if(s.Contains("Peer Connection Initiated"))Stage("tls-peer");
+                if(s.Contains("VERIFY ERROR"))Stage("certificate-rejected");
+                if(s.Contains("TLS Error"))Stage("tls-error");
+                if(s.Contains("PUSH_REPLY")){
+                    Stage("push-reply");
+                    if(s.Contains("peer-id ")){PeerId=true;Stage("peer-id");}
+                }
+                if(s.Contains("Server did not request DATA_V2")||s.Contains("incompatible with data channel offload")){
+                    DataV2Missing=true;Stage("dco-options-incompatible");
+                }
+                if(s.Contains("TAP-WIN32")||s.Contains("tap-windows6"))Stage("tap");
+                if(s.Contains("ovpn-dco")||s.Contains("DCO device"))Stage("dco");
+                if(s.Contains("Access is denied"))Stage("access-denied");
+                if(s.Contains("Options error:"))Stage("invalid-options");
+                if(s.Contains("No TAP")||s.Contains("no usable")||s.Contains("All ovpn-dco")||s.Contains("All TAP"))Stage("no-free-adapter");
+                if(s.Contains("NETSH:")||s.Contains("netsh command failed"))Stage("netsh");
+                if(s.Contains("ifconfig") && s.Contains("failed"))Stage("ifconfig-failed");
+                if(s.Contains("MULTI: bad source"))Stage("unexpected-client-ip");
+                if(s.Contains("Cannot open")||s.Contains("cannot open"))Stage("device-open-failed");
+                if(s.Contains("route addition failed"))Stage("route-failed");
+                if(s.Contains("SIGUSR1"))Stage("restart");
+                if(s.Contains("Data Channel:"))Stage("data-channel");
+                if(s.Contains("Exiting due to fatal error"))Stage("fatal");
+                if(role=="fixture-server"){
+                    foreach(int length in Payloads){
+                        if(s.Contains("TUN WRITE ["+(length+28)+"]"))Stage("decrypted-"+length);
+                    }
+                }
+            }
+        }
+        public bool Received(int size){lock(once)return once.Contains("decrypted-"+size);}
+    }
+    static readonly int[] Payloads={351,529,701};
+    static System.Net.NetworkInformation.NetworkInterface Adapter(string address) =>
+        System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n=>
+            n.OperationalStatus==System.Net.NetworkInformation.OperationalStatus.Up &&
+            n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.ToString()==address));
+    static void CheckTraffic(FixtureSignals server){
+        var clientNic=Adapter("10.77.88.2");
+        var serverNic=Adapter("10.77.89.1");
+        Check(clientNic!=null && serverNic!=null && clientNic.Id!=serverNic.Id,"distinct adapters");
+        Console.WriteLine("Both expected tunnel addresses are up on separate interfaces");
+        using var sock=new System.Net.Sockets.UdpClient(new System.Net.IPEndPoint(System.Net.IPAddress.Parse("10.77.88.2"),0));
+        sock.Client.SetSocketOption(System.Net.Sockets.SocketOptionLevel.IP,(System.Net.Sockets.SocketOptionName)31,
+            System.Net.IPAddress.HostToNetworkOrder(clientNic.GetIPProperties().GetIPv4Properties().Index));
+        // Not a local IP. Only the client's on-link /24 covers this destination.
+        var target=new System.Net.IPEndPoint(System.Net.IPAddress.Parse("10.77.88.9"),39450);
+        foreach(int length in Payloads){
+            var bytes=new byte[length];
+            for(int i=0;i<20 && !server.Received(length);i++){
+                sock.Send(bytes,length,target);Thread.Sleep(250);
+            }
+            Check(server.Received(length),"server received decrypted test packet");
+        }
     }
     [STAThread] static int Main(string[] args)
     {
@@ -66,19 +136,34 @@ static class OpenVpnImportTests
             Check(loaded.Count==1 && ((OpenVpnProfile)loaded[path]).Config==OpenVpnProfile.Parse(valid).Config,"roundtrip");
             Console.WriteLine("Unsafe options, auth, encrypted save/load OK");
             foreach(string proto in new[]{"udp","tcp"}){
+                Console.WriteLine("Lab transport "+proto+" TUN="+tun);
                 var file=Path.Combine(work,"profile.ovpn");
                 File.WriteAllText(file,valid+"proto "+proto+"\n"+(proto=="tcp"?"auth-user-pass\n":""));
                 var profile=OpenVpnProfile.FromFile(file);
                 Check(profile.Config.Contains("39847 "+(proto=="tcp"?"tcp-client":"udp")),"proto");
+                // A TLS P2P endpoint in pull mode cannot negotiate the peer-id needed by Windows DCO.
+                // Multi-client server mode negotiates it, with a different NIC/subnet on each side.
+                string eventName=@"Global\NOVA.OpenVPN.Fixture."+Guid.NewGuid().ToString("N");
+                using var stop=new EventWaitHandle(false,EventResetMode.ManualReset,eventName);
+                string device=tun
+                    ? "--mode server --dev tun --disable-dco --topology subnet "+
+                      "--ifconfig 10.77.89.1 255.255.255.0 --ifconfig-pool 10.77.88.2 10.77.88.3 255.255.255.0 "+
+                      "--push \"topology subnet\" --push \"route-gateway 10.77.88.1\" --ip-win32 netsh "
+                    : "--dev null --disable-dco --ifconfig-noexec --route-noexec --ifconfig 10.77.88.1 10.77.88.2 ";
                 var start=new ProcessStartInfo(Path.Combine(bin,"openvpn.exe"),
-                    "--dev null --disable-dco --ifconfig-noexec --route-noexec --ifconfig 10.77.88.1 10.77.88.2 --tls-server --ca fixture.crt --cert fixture.crt --key fixture.key --dh none --proto "+
-                    (proto=="tcp"?"tcp-server":"udp")+" --local 127.0.0.1 --port 39847 --verb 3"+
-                    (tun?" --push \"topology subnet\" --push \"ifconfig 10.77.88.2 255.255.255.0\"":"")){
+                    device+"--service "+eventName+" 0 --tls-server --ca fixture.crt --cert fixture.crt --key fixture.key --dh none --proto "+
+                    (proto=="tcp"?"tcp-server":"udp")+" --local 127.0.0.1 --port 39847 --verb 6"){
                     CreateNoWindow=true,UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=work};
+                var signals=new FixtureSignals("fixture-server");
                 using var server=Process.Start(start);
                 try{
+                    server.OutputDataReceived+=signals.Observe;server.ErrorDataReceived+=signals.Observe;
                     server.BeginOutputReadLine();server.BeginErrorReadLine();
-                    Thread.Sleep(650);Check(!server.HasExited,"server");
+                    if(tun){
+                        for(int i=0;i<240&&!server.HasExited&&(!signals.Ready||Adapter("10.77.89.1")==null);i++)Thread.Sleep(200);
+                        Check(signals.Ready && Adapter("10.77.89.1")!=null,"real server ready");
+                    }else Thread.Sleep(650);
+                    Check(!server.HasExited,"server");
                     var type=Get("OpenVpnSession");
                     using var client=(IDisposable)Activator.CreateInstance(type,true);
                     if(tun)type.GetMethod("Start",Hidden).Invoke(client,new object[]{profile,"test","test"});
@@ -88,19 +173,27 @@ static class OpenVpnImportTests
                         type.GetMethod("Launch",Hidden).Invoke(client,new object[]{bin,config,"Test-"+Guid.NewGuid().ToString("N")});
                     }
                     var proc=(Process)type.GetField("process",Hidden).GetValue(client);
+                    var clientSignals=new FixtureSignals("fixture-client");
+                    proc.OutputDataReceived+=clientSignals.Observe;proc.ErrorDataReceived+=clientSignals.Observe;
                     string status="";
-                    for(int i=0;i<200 && !proc.HasExited;i++){
+                    for(int i=0;i<300 && !proc.HasExited;i++){
                         status=(string)type.GetProperty("Status",Hidden).GetValue(client);
                         if(status.StartsWith("Туннель"))break;
                         Thread.Sleep(150);
                     }
                     Console.WriteLine(proto+" "+status+" exit="+proc.HasExited);
                     Check(!proc.HasExited && status.StartsWith("Туннель"),"TLS");
-                    if(tun)Check(System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
-                        .Any(n=>n.GetIPProperties().UnicastAddresses.Any(a=>a.Address.ToString()=="10.77.88.2")),"tun");
+                    if(tun){
+                        Check(signals.PeerId && !clientSignals.DataV2Missing,"DATA_V2 peer-id");
+                        CheckTraffic(signals);
+                        Check(!proc.HasExited && !server.HasExited,"session survived transfer");
+                    }
                     var timer=Stopwatch.StartNew();
                     client.Dispose();Check(timer.ElapsedMilliseconds<5900,"graceful exit");
-                }finally{if(!server.HasExited)server.Kill();server.WaitForExit(4000);}
+                }finally{
+                    stop.Set();
+                    if(!server.WaitForExit(7000)){server.Kill();server.WaitForExit(4000);}
+                }
             }
             Console.WriteLine("OpenVPN import and loopback tests PASS");
         }finally{
