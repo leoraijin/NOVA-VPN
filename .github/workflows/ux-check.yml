@@ -1,12 +1,11 @@
 name: UX Windows isolated acceptance
 on:
   push:
-    branches: [codex/ux-pixel-windows]
+    branches: [codex/ux-uia-2636]
 permissions:
   contents: read
 jobs:
   openvpn-check:
-    if: github.event.before != 'c9aff34065f278185329735426f76f300ce4254f'
 
     runs-on: windows-2022
     timeout-minutes: 12
@@ -38,7 +37,6 @@ jobs:
           & 'bin/Release/OpenVpnTests.exe' $bin --runner-tun
           if ($LASTEXITCODE) { throw 'Windows OpenVPN adapter test failed' }
   build:
-    if: github.event.before != 'c9aff34065f278185329735426f76f300ce4254f'
 
     runs-on: windows-2022
     timeout-minutes: 60
@@ -276,7 +274,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: NOVA-VPN-Windows-verified
-          path: outputs/*-Complete.zip*
+          path: |
+            outputs/*-Complete.zip*
+            outputs/NOVA.VPN.Setup.*.exe
           retention-days: 1
           if-no-files-found: error
   verify-clean-install:
@@ -288,10 +288,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-    if: >-
-      always() && !cancelled() &&
-      (needs.build.result == 'success' ||
-       (needs.build.result == 'skipped' && github.event.before == 'c9aff34065f278185329735426f76f300ce4254f'))
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -303,27 +299,7 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      - name: Verify identical app tree and pinned package for fixture-only retry
-        if: needs.build.result == 'skipped'
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          $base = 'c9aff34065f278185329735426f76f300ce4254f'
-          if ((git rev-parse HEAD^) -ne $base) { throw 'Unexpected parent' }
-          $paths = git diff --name-only $base HEAD
-          if ($LASTEXITCODE -or @($paths | Where-Object { $_ -notin @('.github/workflows/ux-check.yml','tests/UpgradeProfileFixture.ps1') }).Count) { throw 'Rebuild required' }
-          $file = Invoke-RestMethod 'https://api.github.com/repos/leoraijin/NOVA-VPN/actions/artifacts/18418609167' -Headers @{Authorization="Bearer $env:GH_TOKEN"}
-          if ($file.workflow_run.head_sha -ne $base -or $file.workflow_run.id -ne 53181971031 -or $file.digest -ne 'sha256:8dbae14ea32a3a5e8cd29252e159eda1ba23c5375b8ef1e74b0e1b5aee004a02') { throw 'Archive identity mismatch' }
       - uses: actions/download-artifact@v4
-        if: needs.build.result == 'skipped'
-        with:
-          github-token: ${{ github.token }}
-          run-id: 53181971031
-          name: NOVA-VPN-Windows-verified
-          path: outputs
-      - uses: actions/download-artifact@v4
-        if: needs.build.result == 'success'
         with:
           name: NOVA-VPN-Windows-verified
           path: outputs
@@ -340,6 +316,8 @@ jobs:
           $installers = @(Get-ChildItem extracted -File -Filter 'NOVA.VPN.Setup.*.exe')
           if ($installers.Count -ne 1) { throw 'Expected one Windows installer in the complete archive' }
           Write-Host "Installer SHA256: $((Get-FileHash -LiteralPath $installers[0].FullName).Hash)"
+          $standalone = Get-Item -LiteralPath (Join-Path 'outputs' $installers[0].Name)
+          if ((Get-FileHash $standalone.FullName).Hash -ne (Get-FileHash $installers[0].FullName).Hash) {throw 'Installer mismatch'}
           if ('${{ matrix.scenario }}' -eq 'upgrade-2635') {
             $env:NOVA_UX_UPGRADE = '2.6.35'
             $baseline = 'NOVA.VPN.Setup.2.6.35.exe'
@@ -350,3 +328,23 @@ jobs:
             powershell -NoProfile -STA -File tests/InstallerUpgradeIntegration.ps1 -CleanInstallOnly -CandidateInstaller $installers[0].FullName
           }
           if ($LASTEXITCODE -ne 0) { throw 'Candidate clean install failed' }
+  accessibility:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: NOVA-VPN-Windows-verified
+          path: outputs
+      - name: Check packaged UI on all eight routes and five designs
+        shell: powershell
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted required' }
+          $archive='outputs/NOVA-VPN-Windows-2.6.36-Complete.zip'
+          if((Get-FileHash $archive).Hash -ne ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]){throw 'archive'}
+          Expand-Archive $archive work/candidate
+          ./tests/RuntimeFocus.ps1

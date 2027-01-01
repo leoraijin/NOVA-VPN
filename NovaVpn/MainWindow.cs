@@ -2737,7 +2737,10 @@ public sealed partial class MainWindow : Window
         grid.SizeChanged += delegate { actions.Width = Math.Min(620, Math.Max(1, grid.ActualWidth - (responsiveMode == "Wide" && state.Visual.TextScale <= 1.15 ? 210 : 0))); };
         var displayProfiles = UniqueCatalogProfiles(state.Profiles.Where(p => p != null && !p.RetiredFromSubscription)).ToArray();
 		grid.Children.Add(PageHeader("Серверы", displayProfiles.Length + " профилей · " + displayProfiles.Count(p => p.IsFavorite) + " избранных", toolbar, null));
-        var catalog = new ServerCatalogList(ServerCard, viewer => TouchScrollViewer(viewer)) { Name = "ServerCatalogList" };
+        var order = new Dictionary<VpnProfile, int>();
+        for (int i = 0; i < state.Profiles.Count; i++)
+            if (state.Profiles[i] != null) order[state.Profiles[i]] = i + 1;
+        var catalog = new ServerCatalogList(p => ServerCard(p, order.TryGetValue(p, out int index) ? index : 0), viewer => TouchScrollViewer(viewer)) { Name = "ServerCatalogList" };
         var scrollFactory = new FrameworkElementFactory(typeof(ScrollViewer), "CatalogScroll");
         scrollFactory.SetValue(ScrollViewer.CanContentScrollProperty, true);
         scrollFactory.SetValue(ScrollViewer.VerticalScrollBarVisibilityProperty, ScrollBarVisibility.Auto);
@@ -2865,7 +2868,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-	private UIElement ServerCard(VpnProfile profile)
+	private UIElement ServerCard(VpnProfile profile, int position)
 	{
 		bool selected = state.SelectedProfileId == profile.Id;
 		bool compact = state.Visual.ServerViewMode == "Compact";
@@ -2946,8 +2949,10 @@ public sealed partial class MainWindow : Window
 		stackPanel6.Children.Add(T(profile.ProtocolLabel, 10.5, TextColor, FontWeights.SemiBold));
 		Grid.SetColumn(stackPanel6, 2);
 		grid.Children.Add(stackPanel6);
-		Button latency = SmallButton((profile.LastLatency < 0) ? "Проверить" : (profile.LastLatency + " мс"));
-		latency.Foreground = new SolidColorBrush(LatencyColor(profile.LastLatency));
+		string contextLabel = ProfileActionLabel(profile, position);
+        Button latency = SmallButton((profile.LastLatency < 0) ? "Проверить" : (profile.LastLatency + " мс"));
+		AutomationProperties.SetName(latency, "Проверить задержку · " + contextLabel);
+        latency.Foreground = new SolidColorBrush(LatencyColor(profile.LastLatency));
 		latency.Click += async delegate(object sender, RoutedEventArgs e)
 		{
 			e.Handled = true;
@@ -2961,6 +2966,7 @@ public sealed partial class MainWindow : Window
 		Grid.SetColumn(latency, 3);
 		grid.Children.Add(latency);
 		Button edit = VectorIconButton("edit", "Переименовать");
+        AutomationProperties.SetName(edit, "Переименовать · " + contextLabel);
 		edit.ToolTip = "Переименовать";
 		edit.Click += delegate(object sender, RoutedEventArgs e)
 		{
@@ -2971,7 +2977,8 @@ public sealed partial class MainWindow : Window
 
 		Button favorite = VectorIconButton("star", profile.IsFavorite ? "Убрать из избранного" : "Добавить в избранное", profile.IsFavorite ? Warning : Muted, profile.IsFavorite);
 		favorite.ToolTip = profile.IsFavorite ? "Убрать из избранного" : "Добавить в избранное";
-		favorite.Foreground = new SolidColorBrush(profile.IsFavorite ? Warning : Muted);
+		DescribeFavorite(favorite, profile, contextLabel);
+        favorite.Foreground = new SolidColorBrush(profile.IsFavorite ? Warning : Muted);
 		favorite.Click += async delegate(object sender, RoutedEventArgs e)
 		{
 			e.Handled = true;
@@ -2981,6 +2988,7 @@ public sealed partial class MainWindow : Window
 		grid.Children.Add(favorite);
 		Button button = VectorIconButton("trash", "Удалить", Danger);
 		button.ToolTip = "Удалить";
+        AutomationProperties.SetName(button, "Удалить · " + contextLabel);
 		button.Click += delegate(object sender, RoutedEventArgs e)
 		{
 			e.Handled = true;
@@ -2988,7 +2996,7 @@ public sealed partial class MainWindow : Window
 		};
 		Grid.SetColumn(button, 6);
         var more = SmallButton("⋯"); more.MinWidth = 0; more.Width = 34; more.Padding = new Thickness(0); more.FontSize = 22; more.ToolTip = "Действия сервера";
-        AutomationProperties.SetName(more,"Действия сервера " + profile.Name);
+        AutomationProperties.SetName(more,"Действия сервера " + contextLabel);
         var menu = new ContextMenu { Background = new SolidColorBrush(Surface), Foreground = new SolidColorBrush(TextColor), BorderBrush = new SolidColorBrush(BorderColor), FontFamily = VisualDesign.InterfaceFont(state.Visual), FontSize = 13 * state.Visual.TextScale };
         more.ContextMenu = menu;
         var rename = new MenuItem { Header = "Переименовать" }; rename.Click += delegate { edit.RaiseEvent(new RoutedEventArgs(Button.ClickEvent)); };
@@ -3000,7 +3008,7 @@ public sealed partial class MainWindow : Window
         Grid.SetColumn(more,6);grid.Children.Add(more);
 		border2.Child = grid;
         border2.Focusable = true;
-        AutomationProperties.SetName(border2, "Выбрать сервер " + profile.Name);
+        AutomationProperties.SetName(border2, "Выбрать сервер " + contextLabel);
         border2.KeyDown += async delegate(object sender, KeyEventArgs e) {
             if (e.OriginalSource == border2 && (e.Key == Key.Enter || e.Key == Key.Space)) {
                 e.Handled = true;
@@ -3021,14 +3029,23 @@ public sealed partial class MainWindow : Window
 		return border2;
 	}
 
-	private UIElement ServerGridCard(VpnProfile profile)
+	private static string ProfileActionLabel(VpnProfile profile, int position) =>
+        (position > 0 ? "Профиль " + position + " · " : "") + profile.Name;
+
+    private static void DescribeFavorite(Button button, VpnProfile profile, string contextLabel)
+    {
+        AutomationProperties.SetName(button, (profile.IsFavorite ? "Убрать из избранного · " : "Добавить в избранное · ") + contextLabel);
+        AutomationProperties.SetItemStatus(button, profile.IsFavorite ? "В избранном" : "Не в избранном");
+    }
+
+    private UIElement ServerGridCard(VpnProfile profile)
 	{
 		bool selected = state.SelectedProfileId == profile.Id;
 		Border card = new Border { Width = 398, MinHeight = 174, Margin = new Thickness(0, 0, 10, 10), Padding = new Thickness(17), CornerRadius = Radius(16), Background = new SolidColorBrush(selected ? C("#1C1D30") : Surface), BorderBrush = new SolidColorBrush(selected ? Accent : BorderColor), BorderThickness = new Thickness(selected ? 1.4 : 1), Cursor = Cursors.Hand };
 		Grid grid = new Grid(); grid.RowDefinitions.Add(new RowDefinition()); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 		Grid top = new Grid(); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) }); top.ColumnDefinitions.Add(new ColumnDefinition()); top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 		top.Children.Add(RegionMark(profile)); StackPanel copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; copy.Children.Add(T(profile.Name, 13.5, selected ? palette.SelectionText(TextColor) : TextColor, FontWeights.SemiBold)); copy.Children.Add(T(ServerGroupingService.CountryLabel(profile) + " · " + profile.ProtocolLabel, 9.5, Muted)); Grid.SetColumn(copy, 1); top.Children.Add(copy);
-		Button favorite = VectorIconButton("star", "Избранное", profile.IsFavorite ? Warning : Muted, profile.IsFavorite); favorite.Click += async delegate(object sender, RoutedEventArgs e) { e.Handled = true; await ToggleProfileFavoriteAsync(profile,favorite); }; Grid.SetColumn(favorite, 2); top.Children.Add(favorite); grid.Children.Add(top);
+		Button favorite = VectorIconButton("star", "Избранное", profile.IsFavorite ? Warning : Muted, profile.IsFavorite); DescribeFavorite(favorite, profile, ProfileActionLabel(profile, state.Profiles.IndexOf(profile) + 1)); favorite.Click += async delegate(object sender, RoutedEventArgs e) { e.Handled = true; await ToggleProfileFavoriteAsync(profile,favorite); }; Grid.SetColumn(favorite, 2); top.Children.Add(favorite); grid.Children.Add(top);
 		Grid metrics = new Grid { Margin = new Thickness(0, 14, 0, 0) }; metrics.ColumnDefinitions.Add(new ColumnDefinition()); metrics.ColumnDefinitions.Add(new ColumnDefinition()); metrics.ColumnDefinitions.Add(new ColumnDefinition());
 		metrics.Children.Add(Metric("ЗАДЕРЖКА", profile.LastLatency > 0 ? profile.LastLatency + " мс" : "—", LatencyColor(profile.LastLatency), 0)); metrics.Children.Add(Metric("ПРОВЕРКА", profile.HealthMeasurement == "https-profile" ? profile.LastCheckedUtc.ToLocalTime().ToString("t") : "—", Muted, 1)); metrics.Children.Add(Metric("СТАТУС", profile.HealthStatus ?? "Не проверен", profile.ConsecutiveFailures > 0 ? Danger : profile.LastLatency > 0 ? Green : Muted, 2)); Grid.SetRow(metrics, 1); grid.Children.Add(metrics); card.Child = grid;
         if (state.Routing?.MultiServer != null)
@@ -4080,6 +4097,7 @@ public sealed partial class MainWindow : Window
 		stackPanel.Children.Add(T(caption, 9.5, Muted));
 		grid.Children.Add(stackPanel);
 		Button button = ToggleButton(flag);
+        AutomationProperties.SetName(button, title);
 		button.Click += delegate
 		{
 			if (key == "lan")
@@ -5047,6 +5065,7 @@ public sealed partial class MainWindow : Window
 		stackPanel.Children.Add(settingTitle); stackPanel.Children.Add(settingCaption);
 		grid.Children.Add(stackPanel);
 		Button button = ToggleButton(value);
+        AutomationProperties.SetName(button, title);
 		button.Click += delegate
 		{
 			action();
@@ -6073,6 +6092,7 @@ public sealed partial class MainWindow : Window
 		button.HorizontalAlignment = HorizontalAlignment.Right;
 		button.VerticalAlignment = VerticalAlignment.Center;
 		button.ToolTip = on ? "Включено" : "Выключено";
+        AutomationProperties.SetItemStatus(button, (string)button.ToolTip);
 		button.Content = CreatePillSwitch(on ? Accent : palette.Name == ThemePalette.OneUi ? palette.SoftSelection : Surface2,
 			on ? AccentLight : BorderColor, on ? HorizontalAlignment.Right : HorizontalAlignment.Left, 50, 27);
 		EnableButtonMotion(button);
@@ -6108,7 +6128,8 @@ public sealed partial class MainWindow : Window
 	private Button VectorIconButton(string icon, string tooltip, Color? color = null, bool filled = false)
 	{
 		Button button = new Button { Content = IconFactory.Create(icon, 19, color ?? Muted, filled), Width = 48, Height = 48, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Cursor = Cursors.Hand, ToolTip = tooltip, Template = ButtonTemplate(12) };
-		EnableButtonMotion(button); return button;
+		AutomationProperties.SetName(button, tooltip);
+        EnableButtonMotion(button); return button;
 	}
 
 	private void ShowBusySkeleton(string title, int count)

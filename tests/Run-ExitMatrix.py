@@ -147,7 +147,7 @@ def dns_response(exit_number, transaction=DNS_QUERY[:2]):
             + bytes.fromhex("c00c000100010000003c0004cb0071") + bytes([exit_number]))
 
 
-def verify_wintun_datagrams(addresses, exits, dns_port=53):
+def verify_wintun_datagrams(addresses, exits, dns_port=53, rounds=1):
     for address, exit_server in zip(addresses, exits):
         cases = ((5300, b"nova-wintun-udp", exit_server.label.encode("ascii")),
                  (dns_port, DNS_QUERY, dns_response(exit_server.number)))
@@ -161,7 +161,7 @@ def verify_wintun_datagrams(addresses, exits, dns_port=53):
                     raise AssertionError(f"{exit_server.label}: no UDP response for {address}:{port}; "
                                          f"exit packets={[server.seen for server in exits]}") from error
                 assert peer == (address, port) and response == expected, (exit_server.label, port, response)
-    assert all(server.seen == [(address, 5300), (address, dns_port)]
+    assert all(server.seen == [(address, 5300), (address, dns_port)] * rounds
                for address, server in zip(addresses, exits)), [server.seen for server in exits]
 
 
@@ -329,17 +329,40 @@ def run_windows_tun(core, reality, fixture, count, workdir, singbox):
                 verify_wintun_datagrams(addresses, datagram_exits, dns_port=5353 if reality else 53)
                 if reality:
                     verify_reality_forwarded_dns(addresses[0], resolver)
-                if count > 1:
-                    exits[-1].shutdown()
-                    exits[-1].server_close()
-                    before = [tuple(server.seen) for server in exits[:-1]]
+                for cycle, index in enumerate(([count - 1, 0] if count > 1 else [0]), start=2):
+                    exits[index].shutdown()
+                    exits[index].server_close()
+                    before = [tuple(server.seen) for i, server in enumerate(exits) if i != index]
                     try:
-                        answer = request(addresses[-1])
+                        answer = request(addresses[index])
                     except OSError:
                         answer = ""
                     assert not answer, f"Unavailable exit returned {answer!r}"
-                    assert [tuple(server.seen) for server in exits[:-1]] == before
-                    assert request(addresses[0]) == exits[0].label
+                    assert [tuple(server.seen) for i, server in enumerate(exits) if i != index] == before
+                    assert all(request(addresses[i]) == server.label for i, server in enumerate(exits) if i != index)
+                    lost = exits[index]
+                    class Restarted(socketserver.ThreadingTCPServer):
+                        allow_reuse_address = True
+                    revived = stack.enter_context(Restarted(lost.server_address, fixture.Exit))
+                    revived.label, revived.seen = lost.label, []
+                    threading.Thread(target=revived.serve_forever, daemon=True).start()
+                    stack.callback(revived.shutdown)
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        try:
+                            if request(addresses[index]) == revived.label:
+                                break
+                        except OSError:
+                            pass
+                        time.sleep(.25)
+                    else:
+                        raise AssertionError("Missing recovery on original exit")
+                    assert revived.seen and all(pair == (addresses[index], 80) for pair in revived.seen)
+                    exits[index] = revived
+                    assert all(request(addresses[i]) == exits[i].label for i in range(count))
+                    assert process.poll() is None
+                    verify_wintun_datagrams(addresses, datagram_exits, dns_port=5353 if reality else 53, rounds=cycle)
+                    print(f"PASS {core.name} {count}: TCP loss on slot {index + 1}, healthy siblings, original exit restored and DNS rechecked")
             except BaseException:
                 log.seek(0)
                 print(log.read().decode("utf-8", errors="replace"), file=sys.stderr)
