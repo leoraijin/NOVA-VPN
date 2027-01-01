@@ -147,7 +147,7 @@ def dns_response(exit_number, transaction=DNS_QUERY[:2]):
             + bytes.fromhex("c00c000100010000003c0004cb0071") + bytes([exit_number]))
 
 
-def verify_wintun_datagrams(addresses, exits, dns_port=53):
+def verify_wintun_datagrams(addresses, exits, dns_port=53, rounds=1):
     for address, exit_server in zip(addresses, exits):
         cases = ((5300, b"nova-wintun-udp", exit_server.label.encode("ascii")),
                  (dns_port, DNS_QUERY, dns_response(exit_server.number)))
@@ -161,7 +161,7 @@ def verify_wintun_datagrams(addresses, exits, dns_port=53):
                     raise AssertionError(f"{exit_server.label}: no UDP response for {address}:{port}; "
                                          f"exit packets={[server.seen for server in exits]}") from error
                 assert peer == (address, port) and response == expected, (exit_server.label, port, response)
-    assert all(server.seen == [(address, 5300), (address, dns_port)]
+    assert all(server.seen == [(address, 5300), (address, dns_port)] * rounds
                for address, server in zip(addresses, exits)), [server.seen for server in exits]
 
 
@@ -360,7 +360,7 @@ def run_windows_tun(core, reality, fixture, count, workdir, singbox):
                     assert revived.seen and all(pair == (addresses[-1], 80) for pair in revived.seen)
                     assert all(request(addresses[i]) == exits[i].label for i in range(count - 1))
                     assert process.poll() is None
-                    verify_wintun_datagrams(addresses, datagram_exits, dns_port=5353 if reality else 53)
+                    verify_wintun_datagrams(addresses, datagram_exits, dns_port=5353 if reality else 53, rounds=2)
                     print(f"PASS {core.name} {count}: isolated TCP loss, healthy primary, original exit restored and DNS rechecked")
             except BaseException:
                 log.seek(0)
