@@ -422,12 +422,15 @@ public sealed partial class MainWindow : Window
 		if (WindowState == WindowState.Minimized || e.NewSize.Width < 320.0) return;
 		string nextMode = ResponsiveModeForWidth(e.NewSize.Width);
 		if (string.Equals(nextMode, responsiveMode, StringComparison.Ordinal) || responsiveBuildQueued || closing) return;
-		responsiveMode = nextMode;
 		responsiveBuildQueued = true;
 		base.Dispatcher.BeginInvoke(DispatcherPriority.Loaded, (Action)delegate
 		{
 			responsiveBuildQueued = false;
-			if (!closing) BuildShell();
+            if (closing || WindowState == WindowState.Minimized || ActualWidth < 320) return;
+            var finalMode = ResponsiveModeForWidth(ActualWidth);
+            if (finalMode == responsiveMode) return;
+            responsiveMode = finalMode;
+            RebuildPreservingPage();
 		});
 	}
 
@@ -454,7 +457,26 @@ public sealed partial class MainWindow : Window
         root.RowDefinitions.Add(new RowDefinition());
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var brand = new TextBlock { Text = compact ? "N" : "NOVA VPN", FontSize = compact ? 20 : 16, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(TextColor), Margin = new Thickness(compact ? 15 : 16,18,8,24) };
-        root.Children.Add(brand);
+        if (compact) {
+            var menuButton = SmallButton("☰");
+            menuButton.Name = "OpenNavigation";
+            menuButton.MinWidth = 0;
+            menuButton.Padding = new Thickness(4);
+            menuButton.Margin = new Thickness(0,12,0,12);
+            menuButton.ToolTip = "Разделы NOVA VPN";
+            AutomationProperties.SetName(menuButton,"Открыть список разделов");
+            menuButton.Click += delegate {
+                var menu = new ContextMenu { PlacementTarget=menuButton, Placement=System.Windows.Controls.Primitives.PlacementMode.Right,
+                    Background=new SolidColorBrush(Surface), Foreground=new SolidColorBrush(TextColor) };
+                foreach (var key in new[]{"home","servers","routing","diagnostics","engine","workloads","error-report","settings"}) {
+                    var item = new MenuItem { Header=navItems[key].Label.Text, IsChecked=key==currentPage };
+                    item.Click += delegate { Navigate(key); };
+                    menu.Items.Add(item);
+                }
+                menu.IsOpen=true;
+            };
+            root.Children.Add(menuButton);
+        } else root.Children.Add(brand);
         var links = new StackPanel();
         links.Children.Add(Nav("home", "home", "Главная"));
         links.Children.Add(Nav("servers", "servers", "Серверы"));
@@ -463,7 +485,9 @@ public sealed partial class MainWindow : Window
         links.Children.Add(Nav("engine", "shield", "VPN-ядро"));
         links.Children.Add(Nav("workloads", "routing", "Локальные прокси"));
         links.Children.Add(Nav("error-report", "list", "Отчёт об ошибках"));
-        Grid.SetRow(links,1);root.Children.Add(links);
+        var linkScroll = new ScrollViewer { Content=links, VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled };
+        Grid.SetRow(linkScroll,1);root.Children.Add(linkScroll);
         var footer = new StackPanel();
         footer.Children.Add(Nav("settings", "settings", "Настройки"));
         var theme = new System.Windows.Controls.Primitives.ToggleButton {
@@ -509,19 +533,28 @@ public sealed partial class MainWindow : Window
     private void ChangeColorMode(bool dark)
     {
         if (state.Visual.DarkMode == dark) return;
-        bool restoreThemeFocus = themeSwitch?.IsKeyboardFocusWithin == true;
-        var inputs = Descendants<TextBox>(contentHost).Select(x => new { x.Text, x.CaretIndex, x.SelectionStart, x.SelectionLength }).ToList();
-        var scrolls = Descendants<ScrollViewer>(contentHost).Select(x => x.VerticalOffset).ToList();
         state.Visual.DarkMode = dark;
         if (!snapshotMode) StateStore.Save(state);
+        RebuildPreservingPage();
+    }
+
+    private void RebuildPreservingPage()
+    {
+        bool restoreThemeFocus = themeSwitch?.IsKeyboardFocusWithin == true;
+        var inputs = Descendants<TextBox>(contentHost).Select(x => new { x.Name, x.Text, x.CaretIndex, x.SelectionStart, x.SelectionLength, x.IsKeyboardFocusWithin }).ToList();
+        var scrolls = Descendants<ScrollViewer>(contentHost).Select(x => x.VerticalOffset).ToList();
         BuildShell();
+        var host = contentHost;
+        var page = currentPage;
         var nextInputs = Descendants<TextBox>(contentHost).ToList();
         for (int i=0; i<Math.Min(inputs.Count,nextInputs.Count); i++) {
-            if (nextInputs[i].IsReadOnly) continue;
+            if (nextInputs[i].IsReadOnly || nextInputs[i].Name != inputs[i].Name || inputs.Count != nextInputs.Count) continue;
+            if (inputs[i].IsKeyboardFocusWithin) nextInputs[i].Focus();
             nextInputs[i].Text = inputs[i].Text; nextInputs[i].CaretIndex = inputs[i].CaretIndex;
             nextInputs[i].Select(inputs[i].SelectionStart,inputs[i].SelectionLength);
         }
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded,(Action)delegate {
+            if (host != contentHost || page != currentPage) return;
             var nextScrolls = Descendants<ScrollViewer>(contentHost).ToList();
             for (int i=0;i<Math.Min(scrolls.Count,nextScrolls.Count);i++) nextScrolls[i].ScrollToVerticalOffset(scrolls[i]);
             if (restoreThemeFocus) themeSwitch?.Focus();
@@ -788,8 +821,8 @@ public sealed partial class MainWindow : Window
 				BeginMotionAnimation(selectedScale, ScaleTransform.ScaleYProperty, new DoubleAnimation(0.2, 1, TimeSpan.FromMilliseconds(AnimMs(180))) { EasingFunction = new BackEase { Amplitude = 0.22, EasingMode = EasingMode.EaseOut } });
 			}
 			System.Windows.Shapes.Path iconPath = navItem.Value.Icon.Child as System.Windows.Shapes.Path;
-			if (iconPath != null) iconPath.Stroke = new SolidColorBrush(flag ? AccentLight : Muted);
-			navItem.Value.Label.Foreground = new SolidColorBrush(flag ? TextColor : Muted);
+			if (iconPath != null) iconPath.Stroke = new SolidColorBrush(flag ? palette.SelectionText(AccentLight) : Muted);
+			navItem.Value.Label.Foreground = new SolidColorBrush(flag ? palette.SelectionText(TextColor) : Muted);
 		}
 		UIElement element = page switch
 		{
@@ -2653,7 +2686,8 @@ public sealed partial class MainWindow : Window
             string label = (string)action.Content;
             action.MinWidth = 0;
             action.Width = double.NaN;
-            action.Height = Math.Max(44, 44 * state.Visual.TextScale);
+            action.Height = double.NaN;
+            action.MinHeight = Math.Max(44, 44 * state.Visual.TextScale);
             action.Margin = new Thickness(0, 0, 8, 8);
             action.HorizontalAlignment = HorizontalAlignment.Stretch;
             action.HorizontalContentAlignment = HorizontalAlignment.Stretch;
@@ -3922,7 +3956,7 @@ public sealed partial class MainWindow : Window
 			Width = new GridLength(39.0)
 		});
 		grid.ColumnDefinitions.Add(new ColumnDefinition());
-		Viewbox textBlock = IconFactory.Create(glyph, 19.0, flag ? AccentLight : Muted);
+		Viewbox textBlock = IconFactory.Create(glyph, 19.0, flag ? palette.SelectionText(AccentLight) : Muted);
 		textBlock.VerticalAlignment = VerticalAlignment.Center;
 		grid.Children.Add(textBlock);
 		StackPanel stackPanel = new StackPanel();
