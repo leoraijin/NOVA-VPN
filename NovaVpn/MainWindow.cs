@@ -2594,12 +2594,11 @@ public sealed partial class MainWindow : Window
 		});
 		grid.RowDefinitions.Add(new RowDefinition());
 		Button addButton = PrimaryButton("Добавить конфигурацию", 190.0);
-		TourAnchor("servers.import", addButton);
 		addButton.Click += async delegate
 		{
 			await ShowImportDialogAsync();
 		};
-		Button testAll = SmallButton(state.AutoSelectBestServer ? "Проверить и выбрать лучший" : "Проверить все");
+		Button testAll = SmallButton("Проверить все");
 		testAll.IsEnabled = !profileSwitchInProgress && core.Status != CoreStatus.Connecting;
 		testAll.Click += async delegate
 		{
@@ -2610,12 +2609,10 @@ public sealed partial class MainWindow : Window
 			await HealthCheckService.TestAllAsync(CollectionCandidates());
 			StateStore.Save(state);
 			VpnProfile best = CollectionBestAvailable();
-			if (best != null && state.AutoSelectBestServer) await SelectProfileAsync(best);
-			else Toast(best == null ? "Доступные серверы не найдены." : "Лучший сервер: " + best.Name + " · " + best.LastLatency + " мс", best == null ? Warning : Green);
+			Toast(best == null ? "Доступные серверы не найдены." : "Лучший сервер: " + best.Name + " · " + best.LastLatency + " мс", best == null ? Warning : Green);
 			Navigate("servers");
 		};
 		Button chooseBest = SmallButton("Выбрать лучший");
-		TourAnchor("servers.best", state.AutoSelectBestServer ? testAll : chooseBest);
 		chooseBest.IsEnabled = !profileSwitchInProgress && core.Status != CoreStatus.Connecting;
 		chooseBest.Click += async delegate
 		{
@@ -2650,13 +2647,16 @@ public sealed partial class MainWindow : Window
 		chooseBest.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
 		update.Margin = new Thickness(0.0, 0.0, 8.0, 0.0);
 
-		actions.Children.Add(testAll);
-		if (!state.AutoSelectBestServer) actions.Children.Add(chooseBest);
-		actions.Children.Add(update);
-		actions.Children.Add(addButton);
+        var submenu = new System.Windows.Controls.Primitives.UniformGrid {
+            Name = "ServerCommands", Columns = 2, Visibility = Visibility.Collapsed
+        };
+        var toolbar = new StackPanel();
+        toolbar.Children.Add(actions);
+        toolbar.Children.Add(submenu);
+        actions.Columns = state.Visual.TextScale > 1.15 || responsiveMode == "Compact" ? 2 : 4;
+        var openVpn = OpenVpnButton();
         var importFile = SmallButton("Импорт конфигов"); importFile.Name = "ServerConfigImport"; importFile.Margin = new Thickness(0, 6, 8, 0);
-        importFile.Click += async delegate { await ImportFileAsync(); }; actions.Children.Add(importFile);
-        actions.Children.Add(OpenVpnButton());
+        importFile.Click += async delegate { await ImportFileAsync(); };
         var qr = SmallButton("QR ▾"); qr.Margin = new Thickness(0, 6, 8, 0);
         var qrMenu = new ContextMenu(); qr.ContextMenu = qrMenu;
         foreach (var option in new[] { new[] { "С экрана", "screen" }, new[] { "Из изображения", "file" }, new[] { "Из буфера обмена", "clipboard" } })
@@ -2664,13 +2664,13 @@ public sealed partial class MainWindow : Window
             string source = option[1]; var item = new MenuItem { Header = option[0] };
             item.Click += async delegate { await ImportQrAsync(source); }; qrMenu.Items.Add(item);
         }
-        qr.Click += delegate { qrMenu.PlacementTarget = qr; qrMenu.IsOpen = true; }; actions.Children.Add(qr);
+        qr.Click += delegate { qrMenu.PlacementTarget = qr; qrMenu.IsOpen = true; };
         var fallback = SmallButton("Резервные профили"); fallback.Margin = new Thickness(0, 6, 8, 0);
-        fallback.Click += delegate { EditFallbackProfiles(); }; actions.Children.Add(fallback);
+        fallback.Click += delegate { EditFallbackProfiles(); };
         var exportFile = SmallButton("Экспорт конфигов"); exportFile.Name = "ServerConfigExport";
         exportFile.IsEnabled = state.Profiles.Count > 0;
         exportFile.ToolTip = "Сохранить все серверы и ключи в один файл";
-        exportFile.Click += delegate { ExportServerConfigs(); }; actions.Children.Add(exportFile);
+        exportFile.Click += delegate { ExportServerConfigs(); };
         var services = SmallButton("Доступность сервисов"); services.Margin = new Thickness(0, 6, 8, 0);
         services.Click += async delegate {
             var dialog = new ServiceMatrixWindow(CollectionCandidates(), () => CollectionCandidates(), core.ProbeCorePath,
@@ -2679,9 +2679,33 @@ public sealed partial class MainWindow : Window
                 var chosen = CollectionCandidates().FirstOrDefault(p => p.Id == dialog.ChosenProfileId);
                 if (chosen != null) await SelectProfileAsync(chosen);
             }
-        }; actions.Children.Add(services);
+        };
         services.Name = "ServiceAvailability";
-        foreach (Button action in actions.Children)
+        string expandedGroup = null;
+        void Group(string name, string title, params Button[] entries)
+        {
+            var toggle = SmallButton(title + " ▾");
+            toggle.Name = name;
+            toggle.Click += delegate {
+                submenu.Children.Clear();
+                expandedGroup = expandedGroup == name ? null : name;
+                submenu.Visibility = expandedGroup == null ? Visibility.Collapsed : Visibility.Visible;
+                if (expandedGroup != null)
+                    foreach (var entry in entries) submenu.Children.Add(entry);
+                foreach (Button sibling in actions.Children)
+                    ((TextBlock)sibling.Content).Text = AutomationProperties.GetName(sibling).TrimEnd(' ', '▾') +
+                        (expandedGroup == sibling.Name ? "  ▴" : "  ▾");
+            };
+            actions.Children.Add(toggle);
+        }
+        Group("ServerAdd", "Добавить", addButton, importFile, openVpn, qr);
+        Group("ServerCheck", "Проверить", testAll, chooseBest, services);
+        Group("ServerSubscriptions", "Подписки", update);
+        Group("ServerMore", "Ещё", fallback, exportFile);
+        TourAnchor("servers.import", (Button)actions.Children[0]);
+        TourAnchor("servers.best", (Button)actions.Children[1]);
+        foreach (Button action in actions.Children.Cast<Button>().Concat(new[]{addButton, importFile, openVpn, qr,
+            testAll, chooseBest, services, update, fallback, exportFile}))
         {
             string label = (string)action.Content;
             action.MinWidth = 0;
@@ -2698,7 +2722,7 @@ public sealed partial class MainWindow : Window
         // Fit the action grid to the actual page width, including DPI and enlarged text.
         grid.SizeChanged += delegate { actions.Width = Math.Min(620, Math.Max(1, grid.ActualWidth - (responsiveMode == "Wide" && state.Visual.TextScale <= 1.15 ? 210 : 0))); };
         var displayProfiles = UniqueCatalogProfiles(state.Profiles.Where(p => p != null && !p.RetiredFromSubscription)).ToArray();
-		grid.Children.Add(PageHeader("Серверы", displayProfiles.Length + " профилей · " + displayProfiles.Count(p => p.IsFavorite) + " избранных", actions, null));
+		grid.Children.Add(PageHeader("Серверы", displayProfiles.Length + " профилей · " + displayProfiles.Count(p => p.IsFavorite) + " избранных", toolbar, null));
         var catalog = new ServerCatalogList(ServerCard, viewer => TouchScrollViewer(viewer)) { Name = "ServerCatalogList" };
         var scrollFactory = new FrameworkElementFactory(typeof(ScrollViewer), "CatalogScroll");
         scrollFactory.SetValue(ScrollViewer.CanContentScrollProperty, true);
@@ -2743,6 +2767,12 @@ public sealed partial class MainWindow : Window
                      (p.Endpoint ?? "").IndexOf(serverSearch, StringComparison.OrdinalIgnoreCase) >= 0)))
                     .Where(p => !recent.Contains(p) && (p.Protocol != XrayInterop.Protocol || !string.IsNullOrWhiteSpace(p.SubscriptionUrl) ||
                         !recentManualXray.Contains((SubscriptionManager.ConfigKey(p), p.Name)))).ToList();
+                if (!string.IsNullOrWhiteSpace(serverSearch) || serverFavoritesOnly) {
+                    var selected = SelectedProfile();
+                    bool hidden = selected != null && !visible.Any(p => p.Id == selected.Id);
+                    header.Children.Add(T("Найдено " + visible.Count + " из " + displayProfiles.Length +
+                        (hidden ? " · выбранный сервер скрыт фильтром" : ""), 12, Muted));
+                }
                 if (visible.Count == 0 && recent.Length == 0)
                     rows.Add(EmptyState("servers", "Серверы не найдены", "Измените поисковый запрос или фильтр избранного."));
                 var groups = visible.GroupBy(p => p.Protocol == XrayInterop.Protocol ? "Xray" : ServerGroupingService.CountryLabel(p))

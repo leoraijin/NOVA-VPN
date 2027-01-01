@@ -122,7 +122,11 @@ try {
   Assert ($type.GetField('currentPage',$flags).GetValue($window) -eq 'home') 'Removed gaming route is reachable'
 
   $window.ShowPageForSnapshot('servers');Layout
-  $actions=Named 'ServerActions';$services=Named 'ServiceAvailability'
+  $actions=Named 'ServerActions'
+  Assert ($actions.Children.Count -eq 4) 'Expected four command groups'
+  (Named 'ServerCheck').RaiseEvent([Windows.RoutedEventArgs]::new([Windows.Controls.Button]::ClickEvent))
+  Layout
+  $services=Named 'ServiceAvailability'
   Assert ($actions -is [Windows.Controls.Primitives.UniformGrid]) 'Server action grid missing'
   Assert ($null -ne $services) 'Service availability action missing'
   $buttons=@($actions.Children);$first=$buttons[0]
