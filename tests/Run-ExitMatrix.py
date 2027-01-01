@@ -340,6 +340,28 @@ def run_windows_tun(core, reality, fixture, count, workdir, singbox):
                     assert not answer, f"Unavailable exit returned {answer!r}"
                     assert [tuple(server.seen) for server in exits[:-1]] == before
                     assert request(addresses[0]) == exits[0].label
+                    lost = exits[-1]
+                    class Restarted(socketserver.ThreadingTCPServer):
+                        allow_reuse_address = True
+                    revived = stack.enter_context(Restarted(lost.server_address, fixture.Exit))
+                    revived.label, revived.seen = lost.label, []
+                    threading.Thread(target=revived.serve_forever, daemon=True).start()
+                    stack.callback(revived.shutdown)
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        try:
+                            if request(addresses[-1]) == revived.label:
+                                break
+                        except OSError:
+                            pass
+                        time.sleep(.25)
+                    else:
+                        raise AssertionError("Missing recovery on original exit")
+                    assert revived.seen and all(pair == (addresses[-1], 80) for pair in revived.seen)
+                    assert all(request(addresses[i]) == exits[i].label for i in range(count - 1))
+                    assert process.poll() is None
+                    verify_wintun_datagrams(addresses, datagram_exits, dns_port=5353 if reality else 53)
+                    print(f"PASS {core.name} {count}: isolated TCP loss, healthy primary, original exit restored and DNS rechecked")
             except BaseException:
                 log.seek(0)
                 print(log.read().decode("utf-8", errors="replace"), file=sys.stderr)

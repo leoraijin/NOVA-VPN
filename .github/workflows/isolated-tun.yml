@@ -1,0 +1,47 @@
+name: Windows runtime acceptance on pinned archive
+on:
+  push:
+    branches: [codex/ux-lab-2636]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  exercise:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: leoraijin/vpn-core
+          ref: ac6f365a1b620155e4d6f4176d58e8b0aac03d7a
+          path: work/fixture
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53181971031
+          name: NOVA-VPN-Windows-verified
+          path: outputs
+      - name: Require exact candidate and identify available system capabilities
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable runner required' }
+          $archive='outputs/NOVA-VPN-Windows-2.6.36-Complete.zip'
+          if((Get-FileHash $archive).Hash -ne 'ad00ea343357bf3acac3f0ef7a4bad1b8e8993bf3758e63d9dc0eb035c878a5c'){throw 'archive'}
+          Expand-Archive $archive work/candidate
+          if((Get-FileHash work/candidate/NOVA.VPN.Setup.2.6.36.exe).Hash -ne '0c1918cfd1dc5e71b28a626bc862c97262b62ceabd0828c0b929d85c4fe7fff9'){throw 'installer'}
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object InstallationType,CurrentBuildNumber
+          Write-Host "Narrator installed:" (Test-Path "$env:WINDIR/System32/Narrator.exe")
+      - name: UI focus, live resize and scroll
+        shell: powershell
+        run: |
+          ./tests/RuntimeFocus.ps1
+      - name: Loss and recovery through running cores
+        if: success() || failure()
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or (Get-FileHash 'outputs/NOVA-VPN-Windows-2.6.36-Complete.zip').Hash -ne 'ad00ea343357bf3acac3f0ef7a4bad1b8e8993bf3758e63d9dc0eb035c878a5c'){throw 'scope'}
+          python tests/Run-ExitMatrix.py --windows-tun --fixture work/fixture/scripts/test_dual_exit_loopback.py --sing-box work/candidate/core/sing-box.exe --reality work/candidate/core/reality-client.exe --workdir work/recovery
+          if($LASTEXITCODE){throw 'TUN recovery'}

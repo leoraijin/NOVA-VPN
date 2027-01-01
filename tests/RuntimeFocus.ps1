@@ -1,0 +1,53 @@
+$ErrorActionPreference='Stop'
+if($env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'scope'}
+Add-Type -AssemblyName PresentationFramework,PresentationCore,WindowsBase
+$app=[Windows.Application]::new()
+$app.ShutdownMode=[Windows.ShutdownMode]::OnExplicitShutdown
+$assembly=[Reflection.Assembly]::LoadFrom((Resolve-Path 'work/candidate/NOVA VPN.exe').Path)
+[Windows.Application]::ResourceAssembly=$assembly
+$type=$assembly.GetType('NovaVpn.MainWindow')
+$flags=[Reflection.BindingFlags]'Instance,NonPublic'
+$window=[Activator]::CreateInstance($type,@($true))
+$window.ShowInTaskbar=$false
+$window.WindowStartupLocation='Manual'
+$window.Left=-30000
+$window.Top=-30000
+function Elements($node){
+ if($node -is [Windows.Controls.Button] -or $node -is [Windows.Controls.ScrollViewer]){$node}
+ for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node);$i++){Elements ([Windows.Media.VisualTreeHelper]::GetChild($node,$i))}
+}
+function Layout { $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout() }
+$checks=0;$scrolls=0
+try {
+ $window.Show()
+ foreach($theme in 'Windows 11','Material You'){
+ foreach($dark in $true,$false){
+ foreach($scale in 1.0,2.0){
+    $window.ConfigureSnapshot('Windows 11 Light','','','',$scale,$false)
+    $state=$type.GetField('state',$flags).GetValue($window)
+    $state.Visual.ThemeName=$theme
+    $state.Visual.DarkMode=$dark
+    $type.GetMethod('BuildShell',$flags).Invoke($window,@())|Out-Null
+    foreach($page in 'home','servers','routing','settings'){
+      $type.GetMethod('Navigate',$flags).Invoke($window,@($page,$false))|Out-Null
+      foreach($width in 1200,760){
+        $window.Width=$width;$window.Height=690;Layout
+        $controls=@(Elements $window.Content)
+        $buttons=@($controls|Where-Object {$_ -is [Windows.Controls.Button] -and $_.IsEnabled -and $_.IsVisible -and $_.Focusable -and $_.IsTabStop})
+        if($buttons.Count -lt 2){throw "No tab stops $page"}
+        $first=$buttons[0]
+        if(!$first.Focus()){throw "Focus unavailable on $page"}
+        $traversal=[Windows.Input.TraversalRequest]::new([Windows.Input.FocusNavigationDirection]::Next)
+        if(!$first.MoveFocus($traversal) -or $first.IsKeyboardFocused){throw "Focus stuck on $page"}
+        foreach($viewer in $controls|Where-Object {$_ -is [Windows.Controls.ScrollViewer] -and $_.IsVisible -and $_.ScrollableHeight -gt 3}){
+          $viewer.ScrollToBottom();Layout
+          if($viewer.VerticalOffset -le 0){throw "Scroll stuck on $page"}
+          $viewer.ScrollToTop();Layout;$scrolls++
+        }
+        $checks++
+      }
+    }
+ }}}
+ if(!$scrolls){throw 'No dynamic scrolling'}
+ Write-Host "PASS: $checks live focus and resize combinations; $scrolls scroll checks"
+}finally{$window.Close();$app.Shutdown()}
