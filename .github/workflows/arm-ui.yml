@@ -1,0 +1,50 @@
+name: Windows 11 Arm accessibility inventory
+on:
+  push:
+    branches: [codex/ux-arm-lab-2636]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inventory:
+    runs-on: windows-11-arm
+    timeout-minutes: 18
+    steps:
+      - name: Confirm environment, architecture and accessibility prerequisites
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_ARCH -ne 'ARM64') { throw 'Scope' }
+          Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' | Select-Object InstallationType,CurrentBuildNumber
+          Write-Host "OS architecture" ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
+          Write-Host "Narrator installed" (Test-Path "$env:WINDIR/System32/Narrator.exe")
+          Write-Host "Audio service" (Get-Service Audiosrv -ErrorAction SilentlyContinue).Status
+          Write-Host "Audio controllers" @(Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue).Count
+          Write-Host "Active output endpoints" @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\*' -ErrorAction SilentlyContinue | Where-Object DeviceState -eq 1).Count
+          Write-Host 'No audio output or VPN will be started'
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 53194330515
+          name: NOVA-VPN-Windows-verified
+          path: outputs
+      - name: Exact managed WPF snapshot and UI Automation only
+        shell: powershell
+        run: |
+          $archive='outputs/NOVA-VPN-Windows-2.6.36-Complete.zip'
+          if((Get-FileHash $archive).Hash -ne '5B904A06C82836325E4B7A8B456E79A7A31C9DDA78A10DD31545C531EC95DC60'){throw 'archive'}
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $folder=New-Item work/candidate -ItemType Directory -Force
+          $zip=[IO.Compression.ZipFile]::OpenRead((Resolve-Path $archive).Path)
+          try {
+            foreach($name in 'NOVA VPN.exe','YamlDotNet.dll','zxing.dll'){
+              [IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry($name),(Join-Path $folder.FullName $name))
+            }
+          } finally { $zip.Dispose() }
+          $app=(Resolve-Path 'work/candidate/NOVA VPN.exe').Path
+          if((Get-FileHash $app).Hash -ne '701CA551694C8004117EED101EAAC082E203DA1B8188D1D11DAE82B87A4DE5A5'){throw 'assembly'}
+          Write-Host 'Managed PE' ([Reflection.AssemblyName]::GetAssemblyName($app).ProcessorArchitecture)
+          Write-Host 'Host process' $env:PROCESSOR_ARCHITECTURE
+          ./tests/RuntimeFocus.ps1
