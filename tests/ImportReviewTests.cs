@@ -55,6 +55,8 @@ static class ImportReviewTests
             File.WriteAllText(file,"client\ndev tun\nremote test.invalid 443\nproto "+transport+"\nauth-user-pass\n<ca>\n-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n</ca>\n");
             var profile=OpenVpnProfile.FromFile(file);
             Check(profile.RequiresPassword && profile.Config.Contains("443 "+transport),"OpenVPN offline parser");
+            Check(OpenVpnProfile.FromFile(file).Config==profile.Config && state.SelectedProfileId==original.Id,
+                "same OpenVPN file has stable comparison key");
             try { OpenVpnProfile.Parse(File.ReadAllText(file)+"config external\n"); throw new Exception("external file"); }
             catch(FormatException) { checks++; }
         }

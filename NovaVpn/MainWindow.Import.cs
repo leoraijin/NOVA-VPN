@@ -39,19 +39,24 @@ public sealed partial class MainWindow
     {
         var existing = state.Profiles.Where(p => p != null && !p.RetiredFromSubscription).ToArray();
         var sources = new HashSet<string>(existing.Select(p => p.Source).Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.Ordinal);
-        var configs = new HashSet<string>(existing.Where(p => p.Protocol != XrayInterop.Protocol || string.IsNullOrWhiteSpace(p.SubscriptionUrl))
-            .Select(SubscriptionManager.ConfigKey), StringComparer.Ordinal);
+        var configs = new HashSet<string>(existing.Select(SubscriptionManager.ConfigKey).Where(k => k != null), StringComparer.Ordinal);
+        var standalone = new HashSet<string>(existing.Where(p => string.IsNullOrWhiteSpace(p.SubscriptionUrl))
+            .Select(SubscriptionManager.ConfigKey).Where(k => k != null), StringComparer.Ordinal);
         int duplicates = 0;
         foreach (var profile in imported.Profiles) {
             var key = SubscriptionManager.ConfigKey(profile);
             bool hasSource = !string.IsNullOrWhiteSpace(profile.Source);
             if ((hasSource && sources.Contains(profile.Source)) ||
-                ((profile.Protocol == XrayInterop.Protocol || profile.Source?.StartsWith("nova-server:", StringComparison.Ordinal) == true) && configs.Contains(key))) {
+                (key != null && (profile.Protocol == XrayInterop.Protocol ? standalone.Contains(key) :
+                    profile.Source?.StartsWith("nova-server:", StringComparison.Ordinal) == true && configs.Contains(key)))) {
                 duplicates++;
                 continue;
             }
             if (hasSource) sources.Add(profile.Source);
-            configs.Add(key);
+            if (key != null) {
+                configs.Add(key);
+                if (string.IsNullOrWhiteSpace(profile.SubscriptionUrl)) standalone.Add(key);
+            }
         }
         return "Новых при выборе всех " + (imported.Profiles.Count - duplicates) +
             " · повторов " + duplicates + " · замечаний " + imported.Warnings.Count;
