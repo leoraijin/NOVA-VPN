@@ -17,7 +17,7 @@ function Elements($node){
  for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node);$i++){Elements ([Windows.Media.VisualTreeHelper]::GetChild($node,$i))}
 }
 function Layout { $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout() }
-$checks=0;$scrolls=0
+$named=0;$missing=0;$checks=0;$scrolls=0
 try {
  $window.Show()
  foreach($theme in 'Windows 11','Material You','One UI 9','Amber Glass',('iOS 27 '+[char]183+' Liquid Glass')){
@@ -28,13 +28,22 @@ try {
     $state.Visual.ThemeName=$theme
     $state.Visual.DarkMode=$dark
     $type.GetMethod('BuildShell',$flags).Invoke($window,@())|Out-Null
-    foreach($page in 'home','servers','routing','settings'){
+    foreach($page in 'home','servers','routing','settings','diagnostics','error-report','engine','workloads'){
       $type.GetMethod('Navigate',$flags).Invoke($window,@($page,$false))|Out-Null
       foreach($width in 1200,760){
         $window.Width=$width;$window.Height=690;Layout
         $controls=@(Elements $window.Content)
         $buttons=@($controls|Where-Object {$_ -is [Windows.Controls.Button] -and $_.IsEnabled -and $_.IsVisible -and $_.Focusable -and $_.IsTabStop})
         if($buttons.Count -lt 2){throw "No tab stops $page"}
+        $content=$type.GetField('contentHost',$flags).GetValue($window)
+        $items=@(Elements $content | Where-Object {$_ -is [Windows.Controls.Button] -and $_.IsEnabled -and $_.IsVisible -and $_.Focusable -and $_.IsTabStop})
+        $start=$named
+        foreach($item in $items){
+          $ap=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($item)
+          if(!$ap -or $ap.GetAutomationControlType().ToString() -ne 'Button' -or [string]::IsNullOrWhiteSpace($ap.GetName())){$missing++;continue}
+          $named++
+        }
+        if($start -eq $named){Write-Host "HOLD no named page button $page"}
         $first=$buttons[0]
         $peer=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($first)
         if(!$peer -or [string]::IsNullOrWhiteSpace($peer.GetName())){throw "Missing automation name on first tab stop: $theme $page"}
