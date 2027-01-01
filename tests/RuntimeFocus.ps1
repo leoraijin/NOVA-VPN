@@ -20,7 +20,7 @@ function Layout { $window.Dispatcher.Invoke([Action]{},[Windows.Threading.Dispat
 $checks=0;$scrolls=0
 try {
  $window.Show()
- foreach($theme in 'Windows 11','Material You'){
+ foreach($theme in 'Windows 11','Material You','One UI 9','Amber Glass',('iOS 27 '+[char]183+' Liquid Glass')){
  foreach($dark in $true,$false){
  foreach($scale in 1.0,2.0){
     $window.ConfigureSnapshot('Windows 11 Light','','','',$scale,$false)
@@ -36,6 +36,8 @@ try {
         $buttons=@($controls|Where-Object {$_ -is [Windows.Controls.Button] -and $_.IsEnabled -and $_.IsVisible -and $_.Focusable -and $_.IsTabStop})
         if($buttons.Count -lt 2){throw "No tab stops $page"}
         $first=$buttons[0]
+        $peer=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($first)
+        if(!$peer -or [string]::IsNullOrWhiteSpace($peer.GetName())){throw "Missing automation name on first tab stop: $theme $page"}
         if(!$first.Focus()){throw "Focus unavailable on $page"}
         $traversal=[Windows.Input.TraversalRequest]::new([Windows.Input.FocusNavigationDirection]::Next)
         if(!$first.MoveFocus($traversal) -or $first.IsKeyboardFocused){throw "Focus stuck on $page"}
