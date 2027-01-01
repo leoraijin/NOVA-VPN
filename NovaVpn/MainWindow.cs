@@ -495,10 +495,10 @@ public sealed partial class MainWindow : Window
             IsChecked = state.Visual.DarkMode, MinHeight = 36, Margin = new Thickness(4,8,4,8),
             Background = new SolidColorBrush(Surface), Foreground = new SolidColorBrush(TextColor),
             BorderBrush = new SolidColorBrush(BorderColor), BorderThickness = new Thickness(1),
-            ToolTip = "Light / Dark — сменить тему", FontSize = 12
+            ToolTip = "Сменить светлую или тёмную тему", FontSize = 12
         };
         themeSwitch = theme;
-        AutomationProperties.SetName(theme,"Тёмная тема — Light / Dark");
+        AutomationProperties.SetName(theme,"Тёмная тема");
         theme.Click += delegate { ChangeColorMode(theme.IsChecked == true); };
         footer.Children.Add(theme);
         statusDot = new Border { Width = 6, Height = 6, CornerRadius = new CornerRadius(3), Background = new SolidColorBrush(Muted), Margin = new Thickness(6), VerticalAlignment = VerticalAlignment.Center };
@@ -518,7 +518,7 @@ public sealed partial class MainWindow : Window
         for (int i = 0; i < (compact ? 1 : 2); i++) {
             bool dark = compact ? state.Visual.DarkMode : i == 1;
             bool selected = dark == state.Visual.DarkMode;
-            var label = new TextBlock { Text = dark ? "Dark" : "Light", FontSize = 12,
+            var label = new TextBlock { Text = compact ? (dark ? "☾" : "☀") : (dark ? "Тёмная" : "Светлая"), FontSize = 12,
                 FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
                 HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 Foreground = new SolidColorBrush(selected ? Accent : Muted) };
@@ -1090,6 +1090,8 @@ public sealed partial class MainWindow : Window
                 border4.CornerRadius = new CornerRadius(4);
                 connectHeadline.FontSize = 26 * state.Visual.TextScale;
             }
+            connectHeadline.TextWrapping = TextWrapping.Wrap;
+            connectHeadline.TextTrimming = TextTrimming.None;
             if (!wide) {
                 grid5.Width = 160; grid5.Height = palette.IsGlass ? 160 : 92;
                 grid5.VerticalAlignment = VerticalAlignment.Top;
@@ -3556,6 +3558,16 @@ public sealed partial class MainWindow : Window
         pending.TextWrapping = TextWrapping.Wrap;
         pending.Margin = new Thickness(0, 0, 0, 12);
         content.Children.Add(pending);
+        var edits = T("", 12, Warning);
+        edits.Name = "RoutingDraftSummary";
+        edits.TextWrapping = TextWrapping.Wrap;
+        var changedGroups = new HashSet<string>(draft.Groups.Where(g => !g.Values.SequenceEqual(g.Initial)).Select(g => g.Key));
+        void RefreshSummary() {
+            edits.Visibility = changedGroups.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            edits.Text = "Черновик · изменено списков " + changedGroups.Count + " · действующие правила пока сохранены";
+        }
+        RefreshSummary();
+        header.Children.Add(edits);
         var apply = SmallButton("Применить правила"); apply.Name = "ApplyRoutingCards";
         apply.IsEnabled = CanEditServerAssignments();
         apply.Click += async delegate {
@@ -3581,7 +3593,11 @@ public sealed partial class MainWindow : Window
         foreach (var group in draft.Groups)
         {
             if (group.Applications && group.Target == "Block" && group.Values.Count == 0) continue;
-            var card = RoutingDraftCard(draft, group);
+            var card = RoutingDraftCard(draft, group, () => {
+                if (group.Values.SequenceEqual(group.Initial)) changedGroups.Remove(group.Key);
+                else changedGroups.Add(group.Key);
+                RefreshSummary();
+            });
             content.Children.Add(group.Key == "RoutingSitesDirect" ? TourAnchor("routing.domains", card) : card);
         }
         bool GoesThroughPrimary(MultiServerRuleRecord rule) => rule.Target == "Default" ||
@@ -3649,7 +3665,7 @@ public sealed partial class MainWindow : Window
         card.Name = applications ? "RoutingAppsSecondary" : "RoutingSitesSecondary";
         return card;
     }
-    private Border RoutingDraftCard(RoutingCardsDraft draft, RoutingCardsDraft.Group group)
+    private Border RoutingDraftCard(RoutingCardsDraft draft, RoutingCardsDraft.Group group, Action updateSummary)
     {
         bool secondary = group.Target == "Profile";
         bool ready = !draft.Source.MultiServer.RequiresRebinding && (!secondary || group.ProfileId != null);
@@ -3661,9 +3677,10 @@ public sealed partial class MainWindow : Window
         notice.Margin = new Thickness(0, 6, 0, 4); notice.Visibility = Visibility.Collapsed;
         string lastWarning = null;
         var editor = new RoutingListEditor(group.Values, changed => {
+            updateSummary();
             string warning = draft.WarningForValues(group, changed);
             notice.Text = warning ?? "Изменения ещё не применены.";
-            notice.Visibility = Visibility.Visible;
+            notice.Visibility = warning == null && group.Values.SequenceEqual(group.Initial) ? Visibility.Collapsed : Visibility.Visible;
             if (warning != null && warning != lastWarning) Toast(warning, Warning);
             lastWarning = warning;
         }, () => new TextBox {
@@ -4184,8 +4201,12 @@ public sealed partial class MainWindow : Window
         logs.FontSize = 13 * state.Visual.TextScale;
         copy.IsEnabled = !string.IsNullOrWhiteSpace(core.Logs);
         copy.Click += delegate {
-            Clipboard.SetText(LogSanitizer.Sanitize(core.Logs));
-            Toast("Журнал скопирован без секретов.",Green);
+            try {
+                Clipboard.SetText(LogSanitizer.Sanitize(core.Logs));
+                Toast("Журнал скопирован без секретов.",Green);
+            } catch (System.Runtime.InteropServices.ExternalException) {
+                Toast("Буфер обмена занят. Повторите копирование.", Warning);
+            }
         };
         panel.Children.Add(logs);
         return new Border { Child = panel, Padding = new Thickness(16),
@@ -4269,8 +4290,12 @@ public sealed partial class MainWindow : Window
 		copy.VerticalAlignment = VerticalAlignment.Bottom;
 		copy.Click += delegate
 		{
-			Clipboard.SetText(LogSanitizer.Sanitize(reportBox.Text));
-			Toast("Диагностический отчёт скопирован без секретов.", Green);
+			try {
+				Clipboard.SetText(LogSanitizer.Sanitize(reportBox.Text));
+				Toast("Диагностический отчёт скопирован без секретов.", Green);
+			} catch (System.Runtime.InteropServices.ExternalException) {
+			    Toast("Буфер обмена занят. Повторите копирование.", Warning);
+			}
 		};
 		Grid.SetRow(copy, 1);
 		reportGrid.Children.Add(copy);
@@ -5786,10 +5811,10 @@ public sealed partial class MainWindow : Window
 	private Grid PageHeader(string title, string subtitle, UIElement action, UIElement secondAction)
 	{
 		Grid grid = new Grid();
-		bool stacked = responsiveMode != "Wide" || state.Visual.TextScale > 1.15;
+		bool stacked = responsiveMode != "Wide" || state.Visual.TextScale > 1.15 || (action != null && title == "Маршрутизация");
 		if (stacked) { grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); }
 		grid.ColumnDefinitions.Add(new ColumnDefinition());
-		if (action != null)
+		if (action != null && !stacked)
 		{
 			grid.ColumnDefinitions.Add(new ColumnDefinition
 			{
