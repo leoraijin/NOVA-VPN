@@ -79,6 +79,12 @@ static class MultiExitHealthDisplayTests
             typeof(ConnectionVerification).GetProperty("MultiExits").GetSetMethod(true).Invoke(proof,new object[]{new MultiExitHealthSnapshot(new[]{exits[0],ok},network,coreKey)});
             update.Invoke(window,null);
             Check(Texts(home).Any(t=>t.Contains("42 мс")&&t.Contains("сайтов: 1")),"secondary own latency missing");
+            var replacement=new VpnProfile{Id="de",Name="Berlin",Protocol="vless",Server="de.example.test",Port=443};
+            state.Profiles.Add(replacement);
+            state.Routing.MultiServer.SecondaryProfileId="de";update.Invoke(window,null);
+            Check(Texts(home).Any(t=>t.Contains("Сейчас USA")&&t.Contains("После переподключения · Berlin")),"active vs pending");
+            Check(!Texts(home).Any(t=>t.Contains("42 мс")&&t.Contains("сайтов:")),"pending selection borrowed old latency");
+            state.Routing.MultiServer.SecondaryProfileId="us";
             us.Password="new-secret-fixture";update.Invoke(window,null);
             Check(Texts(home).Any(t=>t.StartsWith("Конфиг изменён")),"old success shown after secondary config changed");
             us.Password=null;

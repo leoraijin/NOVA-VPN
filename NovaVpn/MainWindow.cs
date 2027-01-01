@@ -3690,6 +3690,15 @@ public sealed partial class MainWindow : Window
         return card;
     }
     private StackPanel multiExitHealthPanel;
+    private bool showAllHomeExits;
+    private string selectedExitDetails;
+    private string HomeExitLabel(ExitProbeResult exit, bool current, DateTime now, out bool verified)
+    {
+        var profile = state.Profiles.FirstOrDefault(p => p.Id == exit.Exit.ProfileId);
+        verified = current && exit.IsFreshFor(profile, now);
+        return !current || (exit.Phase == ExitProbePhase.Verified && !verified)
+            ? "Нужна свежая проверка" : exit.Label(now);
+    }
     // Snapshot tests have no native process. Bind their results to the loaded assembly on disk.
     private string ExitDisplayCoreKey() => ProfileHealthEvidence.CoreKey(snapshotMode
         ? typeof(MainWindow).Assembly.Location : core.CorePath);
@@ -5415,11 +5424,27 @@ public sealed partial class MainWindow : Window
         bool visible = DualVpnEnabled || configured?.Slots.Count > 0 || active?.Slots.Count > 0;
         homeVpn2Status.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         if (!visible) return;
+        if (configured?.Slots.Count > 1 && !showAllHomeExits) {
+            var expand = SmallButton("Показать назначения · " + (configured.Slots.Count + 1));
+            expand.Click += delegate { showAllHomeExits = true; UpdateVerificationDisplay(); };
+            homeVpn2Status.Children.Add(expand);
+            return;
+        }
+        if (configured?.Slots.Count > 1) {
+            var collapse = SmallButton("Свернуть назначения");
+            collapse.Click += delegate { showAllHomeExits = false; selectedExitDetails = null; UpdateVerificationDisplay(); };
+            homeVpn2Status.Children.Add(collapse);
+        }
         foreach (var slot in configured?.Slots.Count > 0 ? configured.Slots : new SortedDictionary<int,string> {{2, null}}) {
         string id = slot.Value;
         var profile = state.Profiles.FirstOrDefault(item => item.Id == id);
         var name = T("VPN-" + slot.Key + " · " + (profile?.Name ?? (id == null ? "Сервер не выбран" : "Сервер недоступен")), 12, TextColor, FontWeights.SemiBold);
         name.Name = "HomeVpn" + slot.Key + "Name"; name.TextWrapping = TextWrapping.Wrap;
+        if (active != null && id != null && active.Slots.TryGetValue(slot.Key, out var previous) && previous != id) {
+            var oldName = core.Verification.MultiExits?.Results.FirstOrDefault(r => r.Exit.ProfileId == previous)?.Exit.Name
+                ?? state.Profiles.FirstOrDefault(p => p.Id == previous)?.Name ?? "Прежний сервер";
+            name.Text = "VPN-" + slot.Key + " · Сейчас " + oldName + "\nПосле переподключения · " + (profile?.Name ?? "Недоступен");
+        }
         homeVpn2Status.Children.Add(name);
         string detail; Color color = Muted;
         var result = core.Verification.MultiExits?.Results.FirstOrDefault(item => item.Exit.ProfileId == id);
@@ -5469,14 +5494,38 @@ public sealed partial class MainWindow : Window
                 var group = core.Verification.MultiExits;
                 bool activeContext = CurrentExitContext(group);
                 var now = DateTime.UtcNow;
+                if (group.Results.Count > 2 && !showAllHomeExits) {
+                    var count = CurrentExitCount(group);
+                    var summary = SmallButton("Проверено " + count + " из " + group.Results.Count + "  ▾");
+                    summary.Click += delegate { showAllHomeExits = true; UpdateVerificationDisplay(); };
+                    protectionIndicators.Children.Add(summary);
+                    return;
+                }
                 foreach(var exit in group.Results) {
-                var profile = state.Profiles.FirstOrDefault(p => p.Id == exit.Exit.ProfileId);
-                bool verified = activeContext && exit.IsFreshFor(profile,now);
-                string label = !activeContext || (exit.Phase == ExitProbePhase.Verified && !verified)
-                    ? "Нужна свежая проверка" : exit.Label(now);
-                var pill=StatusPill(exit.Exit.Name,label,verified?Green:Warning);
-                pill.ToolTip="Проверка активного снимка подключения. Изменённые конфиги требуют повторного подключения.";
-                protectionIndicators.Children.Add(pill);
+                    string label = HomeExitLabel(exit, activeContext, now, out bool verified);
+                    var id = exit.Exit.ProfileId;
+                    var row = SmallButton("");
+                    row.MaxWidth = responsiveMode == "Compact" ? 205 : 270;
+                    row.Height = double.NaN;
+                    var text = T(exit.Exit.Name + " · " + label, 12, verified ? Green : Warning);
+                    text.TextWrapping = TextWrapping.Wrap;
+                    row.Content = text;
+                    AutomationProperties.SetName(row, "Проверка " + text.Text);
+                    row.ToolTip = "Показать подробности проверки";
+                    row.Click += delegate {
+                        selectedExitDetails = selectedExitDetails == id ? null : id;
+                        UpdateVerificationDisplay();
+                    };
+                    protectionIndicators.Children.Add(row);
+                    if (selectedExitDetails == id) {
+                        var time = exit.CheckedUtc == default ? "" : " · " + exit.CheckedUtc.ToLocalTime().ToString("HH:mm:ss");
+                        var hint = verified ? "HTTPS подтверждён" : exit.Phase == ExitProbePhase.Failed && activeContext
+                            ? "Нет ответа HTTPS. Проверьте сервер на карте." : "Дождитесь новой проверки.";
+                        var info = T(exit.Exit.Name + time + " · " + hint, 12, TextColor);
+                        info.TextWrapping = TextWrapping.Wrap;
+                        info.MaxWidth = row.MaxWidth;
+                        protectionIndicators.Children.Add(info);
+                    }
                 }
             }
             return;
