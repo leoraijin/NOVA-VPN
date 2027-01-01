@@ -96,11 +96,11 @@ public sealed partial class MainWindow
             try{
                 var profile=OpenVpnProfile.FromFile(path);
                 var existing=profiles.Values.FirstOrDefault(x=>x.Config==profile.Config);
-                if(existing!=null){list.SelectedItem=existing;status.Text="Профиль уже сохранён.";return;}
-                if(MessageBox.Show(window,"Сохранить профиль "+profile.Endpoint+"?\nПодключайтесь только к проверенному серверу.",
+                if(existing!=null){status.Text="Профиль уже сохранён. Выбор не изменён.";return;}
+                if(MessageBox.Show(window,"Сохранить профиль "+profile.Endpoint+"?\n"+(profile.RequiresPassword?"Понадобятся логин и временный пароль.":"Используются встроенные сертификаты.")+"\nПодключение запускается отдельно.",
                     "Импорт OpenVPN",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)!=MessageBoxResult.Yes)return;
                 profiles.Add(vault.Save(profile),profile);
-                list.Items.Add(profile);list.SelectedItem=profile;
+                list.Items.Add(profile);if(list.SelectedItem==null)list.SelectedItem=profile;
                 status.Text="Профиль сохранён.";
             }catch(FormatException e){status.Text=e.Message;}
             catch{status.Text="Не удалось прочитать или сохранить .ovpn.";}

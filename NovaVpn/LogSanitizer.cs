@@ -21,8 +21,11 @@ public static class LogSanitizer
         @"(?im)(\b(?:authorization|token|api[_-]?key|secret)\b""?\s*[:=]\s*)[^\r\n]+",
         RegexOptions.Compiled);
 
+    private static readonly Regex PrivateBlock = new Regex(
+        @"(?is)(?:-----BEGIN (?:RSA |EC |ENCRYPTED )?PRIVATE KEY-----|-----BEGIN OpenVPN Static key V1-----|<(?:key|tls-crypt|tls-auth|auth-user-pass)>).*?(?:-----END (?:RSA |EC |ENCRYPTED )?PRIVATE KEY-----|-----END OpenVPN Static key V1-----|</(?:key|tls-crypt|tls-auth|auth-user-pass)>|\z)",
+        RegexOptions.Compiled);
     internal static string SanitizeForReport(string value) =>
-        ReportTokens.Replace(ReportLinks.Replace(Sanitize(value), "[ссылка скрыта]"), "$1***");
+        ReportTokens.Replace(ReportLinks.Replace(Sanitize(PrivateBlock.Replace(value ?? "", "[секрет скрыт]")), "[ссылка скрыта]"), "$1***");
 
 	public static string Sanitize(string value)
 	{

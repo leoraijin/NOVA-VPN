@@ -72,7 +72,7 @@ public sealed class ImportPreviewWindow : Window
         }
         if (imported.Profiles.Any(p => p.Security == "insecure")) warnings += "\nВ части профилей отключена проверка TLS-сертификата. Проверьте источник этих настроек.";
         if (imported.Profiles.Any(p => p.Protocol == "sing-box")) warnings += "\nПолный конфиг сохраняется целиком; его входы и правила будут проверены перед запуском.";
-        var notice = new TextBox { Name = "ImportWarnings", Text = string.IsNullOrWhiteSpace(warnings) ? "Ошибок разбора не найдено. Работоспособность проверяется отдельно через выбранное ядро." : warnings.Trim(),
+        var notice = new TextBox { Name = "ImportWarnings", Text = string.IsNullOrWhiteSpace(warnings) ? "Ошибок разбора не найдено. Работоспособность проверяется отдельно через выбранное ядро." : LogSanitizer.SanitizeForReport(warnings.Trim()),
             IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 140, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Background = new SolidColorBrush(palette.Surface), Foreground = new SolidColorBrush(palette.Text),
             BorderThickness = new Thickness(0), Margin = new Thickness(0, 12, 0, 12) };

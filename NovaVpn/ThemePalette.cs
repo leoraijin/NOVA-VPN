@@ -74,6 +74,24 @@ public sealed class ThemePalette
             palette.Border = Blend(palette.Surface,palette.Text,.28);
             palette.BackdropStart = palette.BackdropEnd = palette.BackdropMiddle = palette.Bg;
         }
+        // Keep the selected hue. Adjust only as far as required on each text surface.
+        if (palette.Name == Windows || palette.Name == MaterialYou)
+        {
+            Color TextTone(Color original)
+            {
+                var toward = dark ? Colors.White : Colors.Black;
+                for (int step = 0; step <= 100; step++)
+                {
+                    var color = Blend(original, toward, step / 100.0);
+                    if (ContrastRatio(color, palette.Bg) >= 4.5 &&
+                        ContrastRatio(color, palette.Surface) >= 4.5 &&
+                        ContrastRatio(color, palette.Surface2) >= 4.5) return color;
+                }
+                return toward;
+            }
+            palette.AccentLight = TextTone(palette.AccentLight);
+            palette.Teal = TextTone(palette.Teal);
+        }
         palette.AccentForeground = ReadableForeground(palette.Accent);
         if (preferences?.HighContrast == true || System.Windows.SystemParameters.HighContrast)
         {

@@ -35,6 +35,28 @@ public sealed partial class MainWindow
             (!string.IsNullOrWhiteSpace(saved.Source) && string.Equals(saved.Source, profile.Source, StringComparison.Ordinal) ||
              key != null && (!nativeXray || string.IsNullOrWhiteSpace(saved.SubscriptionUrl)) && SubscriptionManager.ConfigKey(saved) == key));
     }
+    private string ManualImportSummary(ImportResult imported)
+    {
+        var existing = state.Profiles.Where(p => p != null && !p.RetiredFromSubscription).ToArray();
+        var sources = new HashSet<string>(existing.Select(p => p.Source).Where(s => !string.IsNullOrWhiteSpace(s)), StringComparer.Ordinal);
+        var configs = new HashSet<string>(existing.Where(p => p.Protocol != XrayInterop.Protocol || string.IsNullOrWhiteSpace(p.SubscriptionUrl))
+            .Select(SubscriptionManager.ConfigKey), StringComparer.Ordinal);
+        int duplicates = 0;
+        foreach (var profile in imported.Profiles) {
+            var key = SubscriptionManager.ConfigKey(profile);
+            bool hasSource = !string.IsNullOrWhiteSpace(profile.Source);
+            if ((hasSource && sources.Contains(profile.Source)) ||
+                ((profile.Protocol == XrayInterop.Protocol || profile.Source?.StartsWith("nova-server:", StringComparison.Ordinal) == true) && configs.Contains(key))) {
+                duplicates++;
+                continue;
+            }
+            if (hasSource) sources.Add(profile.Source);
+            configs.Add(key);
+        }
+        return "Новых при выборе всех " + (imported.Profiles.Count - duplicates) +
+            " · повторов " + duplicates + " · замечаний " + imported.Warnings.Count;
+    }
+
     private async Task ReviewAndApplyImportAsync(string input)
     {
         if (snapshotMode || closing) return;
@@ -55,7 +77,7 @@ public sealed partial class MainWindow
         if (closing || !ReferenceEquals(openedImportState, state)) return;
         if (configuredFallbackBusy) { Toast("Импорт отложен: выполняется резервное подключение.", Warning); return; }
         Mouse.OverrideCursor = null;
-        int added; bool saved = false;
+        int added;
         IEnumerable<string> displayIds;
         if (imported.IsSubscription)
         {
@@ -67,13 +89,13 @@ public sealed partial class MainWindow
             Func<bool> canCommit = () => RetiredOwnersUnchanged(owners) && ReferenceEquals(openedImportState, state) && CanReviewSubscriptions() && !collectionEditorBusy && core.ActiveProfileId == active && core.RuntimeGeneration == generation;
             if (!canCommit()) return;
             var commit = SubscriptionCommitPlan.Prepare(state, plan, active, owners);
-            commit.Apply(state, canCommit, StateStore.Save); added = plan.Added; saved = true;
+            commit.Apply(state, canCommit, StateStore.Save); added = plan.Added;
             displayIds = plan.Imported.Profiles.Select(p => p.Id).ToArray();
         }
         else
         {
-            var preview = new ImportPreviewWindow(imported, state.Visual) { Owner = this };
-            if (preview.ShowDialog() != true) return;
+            var preview = new ImportPreviewWindow(imported, state.Visual, ManualImportSummary(imported)) { Owner = this };
+            if (preview.ShowDialog() != true || closing || !ReferenceEquals(openedImportState,state)) return;
             if (preview.ReviewRouting)
             {
                 if (!CanChangeMigratedRouting()) { Toast("Отключите VPN и изменения Zapret перед переносом правил.", Warning); return; }
@@ -94,14 +116,25 @@ public sealed partial class MainWindow
                     });
                 }
                 catch { state.Profiles = previousProfiles; state.SelectedProfileId = previousSelection; throw; }
-                added = merged; saved = true;
+                added = merged;
             }
-            else added = MergeImportedProfiles(preview.Accepted);
+            else {
+                var oldProfiles = state.Profiles;
+                var oldId = state.SelectedProfileId;
+                try {
+                    state.Profiles = new List<VpnProfile>(oldProfiles);
+                    added = MergeImportedProfiles(preview.Accepted);
+                    StateStore.Save(state);
+                } catch {
+                    state.Profiles = oldProfiles;
+                    state.SelectedProfileId = oldId;
+                    throw;
+                }
+            }
             displayIds = preview.Accepted.Profiles.Where(p => p != null)
                 .Select(p => FindManualImportMatch(p) ?? state.Profiles.FirstOrDefault(savedProfile => savedProfile?.Id == p.Id))
                 .Where(p => p != null).Select(p => p.Id).ToArray();
         }
-        if (!saved) StateStore.Save(state);
         await ReconcileWorkloadsAsync();
         if (closing || !ReferenceEquals(openedImportState, state)) return;
         ShowImportedServers(displayIds);

@@ -2614,15 +2614,27 @@ public sealed partial class MainWindow : Window
 			Toast(best == null ? "Доступные серверы не найдены." : "Лучший сервер: " + best.Name + " · " + best.LastLatency + " мс", best == null ? Warning : Green);
 			Navigate("servers");
 		};
-		Button chooseBest = SmallButton("Выбрать лучший");
+		Button chooseBest = SmallButton("Проверить и выбрать лучший");
 		chooseBest.IsEnabled = !profileSwitchInProgress && core.Status != CoreStatus.Connecting;
 		chooseBest.Click += async delegate
 		{
 			chooseBest.IsEnabled = false;
 			chooseBest.Content = "Выбираем…";
+            var before = state;
+            string initialSelection = state.SelectedProfileId;
+            int generation = core.RuntimeGeneration;
+            var options = CollectionCandidates().ToList();
+            var keys = options.Select(p => (p.Id, SubscriptionManager.ConfigKey(p))).ToArray();
 			ShowBusySkeleton("Проверяем HTTPS через профили", Math.Max(3, Math.Min(7, state.Profiles.Count)));
 			await Dispatcher.Yield(DispatcherPriority.Background);
-			await HealthCheckService.TestAllAsync(CollectionCandidates());
+            await HealthCheckService.TestAllAsync(options);
+            if (closing || !ReferenceEquals(before, state)) return;
+            if (state.SelectedProfileId != initialSelection || generation != core.RuntimeGeneration ||
+                !keys.SequenceEqual(CollectionCandidates().Select(p => (p.Id, SubscriptionManager.ConfigKey(p))))) {
+                if (currentPage == "servers") Navigate("servers");
+                Toast("Список или подключение изменились. Выбор сохранён.", Warning);
+                return;
+            }
 			VpnProfile best = CollectionBestAvailable();
 			if (best == null) Toast("Доступные серверы не найдены.", Warning);
 			else await SelectProfileAsync(best);
@@ -3877,6 +3889,13 @@ public sealed partial class MainWindow : Window
                     return true;
                 }
             }
+            if (MessageBox.Show(this, "Чтобы применить новые назначения, NOVA переподключит VPN. Связь может ненадолго прерваться. Продолжить?",
+                "Изменение маршрутов", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes)
+                return false;
+            if (!InputsUnchanged() || !ReferenceEquals(activeRouting, core.LastConnectedRouting) ||
+                core.Status != CoreStatus.Connected || core.ActiveProfileId != previousProfile.Id ||
+                manualDisconnect || !connectionRequested || closing) return false;
+            RequireCandidateCatalog();
             bool Current()=>!closing&&!snapshotMode&&!manualDisconnect&&connectionRequested&&InputsUnchanged();
             profileSwitchInProgress=true;multiServerApplyBusy=true;reconnectTimer.Stop();manualDisconnect=false;connectionRequested=true;
             async Task Restart(VpnProfile selected,RoutingSettings routes,VpnProfile[] profiles){
@@ -4195,14 +4214,14 @@ public sealed partial class MainWindow : Window
         panel.Children.Add(header);
         var logs = EditorBox(string.IsNullOrWhiteSpace(core.Logs)
             ? "Журнал пока пуст. Подключитесь к серверу, чтобы увидеть подробности."
-            : LogSanitizer.Sanitize(core.Logs), true);
+            : LogSanitizer.SanitizeForReport(core.Logs), true);
         logs.Height = 220;
         logs.FontFamily = new FontFamily("Consolas");
         logs.FontSize = 13 * state.Visual.TextScale;
         copy.IsEnabled = !string.IsNullOrWhiteSpace(core.Logs);
         copy.Click += delegate {
             try {
-                Clipboard.SetText(LogSanitizer.Sanitize(core.Logs));
+                Clipboard.SetText(LogSanitizer.SanitizeForReport(core.Logs));
                 Toast("Журнал скопирован без секретов.",Green);
             } catch (System.Runtime.InteropServices.ExternalException) {
                 Toast("Буфер обмена занят. Повторите копирование.", Warning);
@@ -4291,7 +4310,7 @@ public sealed partial class MainWindow : Window
 		copy.Click += delegate
 		{
 			try {
-				Clipboard.SetText(LogSanitizer.Sanitize(reportBox.Text));
+				Clipboard.SetText(LogSanitizer.SanitizeForReport(reportBox.Text));
 				Toast("Диагностический отчёт скопирован без секретов.", Green);
 			} catch (System.Runtime.InteropServices.ExternalException) {
 			    Toast("Буфер обмена занят. Повторите копирование.", Warning);
@@ -4605,7 +4624,7 @@ public sealed partial class MainWindow : Window
 			StateStore.Save(state);
 			Navigate("settings");
 		}));
-		stackPanel.Children.Add(SettingCard("Лучший сервер автоматически", "После общей проверки выбирать самый быстрый доступный", state.AutoSelectBestServer, delegate
+		stackPanel.Children.Add(SettingCard("Подбирать замену при обрыве", "При автопереподключении без резервного профиля NOVA может выбрать другой проверенный сервер. Обычная проверка сервер не меняет.", state.AutoSelectBestServer, delegate
 		{
 			state.AutoSelectBestServer = !state.AutoSelectBestServer;
 			StateStore.Save(state);
