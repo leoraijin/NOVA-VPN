@@ -17,7 +17,7 @@ function Elements($node){
  for($i=0;$i -lt [Windows.Media.VisualTreeHelper]::GetChildrenCount($node);$i++){Elements ([Windows.Media.VisualTreeHelper]::GetChild($node,$i))}
 }
 function Layout { $window.Dispatcher.Invoke([Action]{},[Windows.Threading.DispatcherPriority]::ApplicationIdle);$window.UpdateLayout() }
-$gaps=@{};$focusCount=0;$named=0;$missing=0;$checks=0;$scrolls=0
+$detail=@{};$gaps=@{};$focusCount=0;$named=0;$missing=0;$checks=0;$scrolls=0
 try {
  $window.Show()
  foreach($theme in 'Windows 11','Material You','One UI 9','Amber Glass',('iOS 27 '+[char]183+' Liquid Glass')){
@@ -40,7 +40,14 @@ try {
         $start=$named;$prior=$missing
         foreach($item in $items){
           $ap=[Windows.Automation.Peers.UIElementAutomationPeer]::CreatePeerForElement($item)
-          if(!$ap -or $ap.GetAutomationControlType().ToString() -ne 'Button' -or [string]::IsNullOrWhiteSpace($ap.GetName())){$missing++;continue}
+          if(!$ap -or $ap.GetAutomationControlType().ToString() -ne 'Button' -or [string]::IsNullOrWhiteSpace($ap.GetName())){
+            $missing++
+            $why=if(!$ap){'no-peer'}elseif($ap.GetAutomationControlType().ToString() -ne 'Button'){'role-'+$ap.GetAutomationControlType().ToString()}else{'empty-name'}
+            $contentType=if($null -eq $item.Content){'none'}else{$item.Content.GetType().Name}
+            $tool=if($null -eq $item.ToolTip){'none'}else{'present'}
+            $detail["$page $why $contentType tooltip=$tool width=$($item.Width)"]++
+            continue
+          }
           $named++
           if($named -eq $start+1){
             if(!$item.Focus() -or !$item.IsKeyboardFocused){throw "Content focus unavailable $page"}
@@ -64,7 +71,7 @@ try {
     }
  }}}
  Write-Host "UIA named=$named missingOrOther=$missing contentFocus=$focusCount combinations=$checks"
- foreach($key in $gaps.Keys){Write-Host "UIA review $key count=$($gaps[$key])"}
+ foreach($key in $detail.Keys){Write-Host "UIA detail $key n=$($detail[$key])"}; foreach($key in $gaps.Keys){Write-Host "UIA review $key count=$($gaps[$key])"}
  if($focusCount -ne 320 -or $checks -ne 320 -or $missing){throw "Incomplete content accessibility"}
  if(!$scrolls){throw 'No dynamic scrolling'}
  Write-Host "PASS: $checks live focus and resize combinations; $scrolls scroll checks"
