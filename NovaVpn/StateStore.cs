@@ -357,8 +357,8 @@ public static class StateStore
         visual.ThemeName = ThemePalette.NormalizeName(visual.ThemeName);
         if (double.IsNaN(visual.MaterialHue) || double.IsInfinity(visual.MaterialHue)) visual.MaterialHue = 275;
         visual.MaterialHue = Math.Max(0, Math.Min(360, visual.MaterialHue));
-		visual.AccentHex = "";
-		visual.SuccessHex = "";
+		visual.AccentHex = NormalizeVisualHex(visual.AccentHex);
+		visual.SuccessHex = NormalizeVisualHex(visual.SuccessHex);
 		visual.CornerRadius = ClampVisual(visual.CornerRadius, 8.0, 32.0, 18.0);
 		visual.SurfaceOpacity = ClampVisual(visual.SurfaceOpacity, 0.78, 1.0, 1.0);
 		visual.GlassFrost = ClampVisual(visual.GlassFrost, 0.0, 1.0, 0.45);
@@ -386,8 +386,8 @@ public static class StateStore
 				string name = ThemePalette.NormalizeName(pair.Key);
 				VisualThemeOverrides settings = pair.Value.Clone();
 				VisualThemeOverrides defaults = VisualThemeOverrides.DefaultsFor(name);
-				settings.AccentHex = "";
-				settings.SuccessHex = "";
+				settings.AccentHex = NormalizeVisualHex(settings.AccentHex);
+				settings.SuccessHex = NormalizeVisualHex(settings.SuccessHex);
 				settings.CornerRadius = ClampVisual(settings.CornerRadius, 8.0, 32.0, defaults.CornerRadius);
 				settings.SurfaceOpacity = ClampVisual(settings.SurfaceOpacity, 0.78, 1.0, defaults.SurfaceOpacity);
 				settings.GlassFrost = ClampVisual(settings.GlassFrost, 0.0, 1.0, defaults.GlassFrost);
@@ -409,8 +409,9 @@ public static class StateStore
 
 	private static string NormalizeVisualHex(string value)
 	{
-		Color ignored;
-		return ThemePalette.TryParseColor(value, out ignored) ? value.Trim() : "";
+		if (string.IsNullOrWhiteSpace(value)) return "";
+        string hex = value.Trim();
+        return System.Text.RegularExpressions.Regex.IsMatch(hex, @"\A#(?:[\da-fA-F]{6}|[\da-fA-F]{8})\z") ? hex : "";
 	}
 
 	private static double ClampVisual(double value, double min, double max, double fallback)

@@ -975,7 +975,12 @@ public sealed partial class MainWindow : Window
 		TourAnchor("home.connect", connectionControl);
 		connectButtonLabel = connectionControl.Label;
         UpdatePausedConnectionLabel();
-		connectButton.Click += async delegate { await ToggleConnectionAsync(); };
+		connectButton.Click += async delegate {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (lastConnectClick.HasValue && now-lastConnectClick.Value < System.Diagnostics.Stopwatch.Frequency/2) return;
+            lastConnectClick = now;
+            await ToggleConnectionAsync();
+        };
 		Viewbox grid5 = new Viewbox { Width = connectionFrameSize, Height = connectionFrameSize, Child = connectionControl, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
 		StackPanel stackPanel9 = new StackPanel();
 		stackPanel9.VerticalAlignment = VerticalAlignment.Center;
@@ -2286,7 +2291,7 @@ public sealed partial class MainWindow : Window
 	public void ConfigureSnapshot(string theme, string background, string density, string serverView, double textScale, bool highContrast)
 	{
 		if (!snapshotMode) return;
-		if (!string.IsNullOrWhiteSpace(theme)) { state.Visual.DarkMode = ThemePalette.IsLegacyDark(theme); state.Visual.ThemeName = ThemePalette.Windows; }
+		if (!string.IsNullOrWhiteSpace(theme)) { state.Visual.DarkMode = ThemePalette.IsLegacyDark(theme); state.Visual.ThemeName = ThemePalette.NormalizeName(theme); }
 		if (!string.IsNullOrWhiteSpace(background)) state.Visual.BackgroundMode = background;
 		if (!string.IsNullOrWhiteSpace(density)) state.Visual.Density = density;
 		if (!string.IsNullOrWhiteSpace(serverView)) state.Visual.ServerViewMode = serverView;
@@ -2825,21 +2830,21 @@ public sealed partial class MainWindow : Window
 		StackPanel stackPanel3 = new StackPanel();
 		stackPanel3.Orientation = Orientation.Vertical;
 		StackPanel stackPanel4 = stackPanel3;
-		TextBlock serverName = T(profile.Name, 13.5, TextColor, FontWeights.SemiBold);
+		TextBlock serverName = T(profile.Name, 13.5, selected ? palette.SelectionText(TextColor) : TextColor, FontWeights.SemiBold);
 		serverName.TextWrapping = TextWrapping.Wrap;
 		stackPanel4.Children.Add(serverName);
 		if (selected)
 		{
-			TextBlock textBlock = T(core.Status == CoreStatus.Connected && core.ActiveProfileId == profile.Id ? "ПОДКЛЮЧЁН" : "ВЫБРАН", 8.0, AccentLight, FontWeights.Bold);
+			TextBlock textBlock = T(core.Status == CoreStatus.Connected && core.ActiveProfileId == profile.Id ? "ПОДКЛЮЧЁН" : "ВЫБРАН", 10.0, palette.SelectionText(AccentLight), FontWeights.Bold);
 			textBlock.Margin = new Thickness(10.0, 4.0, 0.0, 0.0);
 			stackPanel4.Children.Add(textBlock);
 		}
 		stackPanel2.Children.Add(stackPanel4);
 		StackPanel endpointLine = new StackPanel { Orientation = Orientation.Vertical };
-		TextBlock serverEndpoint = T(profile.Endpoint, 10.5, Muted);
+		TextBlock serverEndpoint = T(profile.Endpoint, 10.5, selected ? palette.SelectionText(Muted) : Muted);
 		serverEndpoint.TextWrapping = TextWrapping.Wrap;
 		endpointLine.Children.Add(serverEndpoint);
-		TextBlock protocolInline = T("  ·  " + profile.ProtocolLabel, 9.0, AccentLight, FontWeights.SemiBold); endpointLine.Children.Add(protocolInline);
+		TextBlock protocolInline = T("  ·  " + profile.ProtocolLabel, 10.0, selected ? palette.SelectionText(AccentLight) : AccentLight, FontWeights.SemiBold); endpointLine.Children.Add(protocolInline);
 		stackPanel2.Children.Add(endpointLine);
         if (profile.Protocol == XrayInterop.Protocol)
         {
@@ -2944,7 +2949,7 @@ public sealed partial class MainWindow : Window
 		Border card = new Border { Width = 398, MinHeight = 174, Margin = new Thickness(0, 0, 10, 10), Padding = new Thickness(17), CornerRadius = Radius(16), Background = new SolidColorBrush(selected ? C("#1C1D30") : Surface), BorderBrush = new SolidColorBrush(selected ? Accent : BorderColor), BorderThickness = new Thickness(selected ? 1.4 : 1), Cursor = Cursors.Hand };
 		Grid grid = new Grid(); grid.RowDefinitions.Add(new RowDefinition()); grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 		Grid top = new Grid(); top.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(50) }); top.ColumnDefinitions.Add(new ColumnDefinition()); top.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-		top.Children.Add(RegionMark(profile)); StackPanel copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; copy.Children.Add(T(profile.Name, 13.5, TextColor, FontWeights.SemiBold)); copy.Children.Add(T(ServerGroupingService.CountryLabel(profile) + " · " + profile.ProtocolLabel, 9.5, Muted)); Grid.SetColumn(copy, 1); top.Children.Add(copy);
+		top.Children.Add(RegionMark(profile)); StackPanel copy = new StackPanel { VerticalAlignment = VerticalAlignment.Center }; copy.Children.Add(T(profile.Name, 13.5, selected ? palette.SelectionText(TextColor) : TextColor, FontWeights.SemiBold)); copy.Children.Add(T(ServerGroupingService.CountryLabel(profile) + " · " + profile.ProtocolLabel, 9.5, Muted)); Grid.SetColumn(copy, 1); top.Children.Add(copy);
 		Button favorite = VectorIconButton("star", "Избранное", profile.IsFavorite ? Warning : Muted, profile.IsFavorite); favorite.Click += async delegate(object sender, RoutedEventArgs e) { e.Handled = true; await ToggleProfileFavoriteAsync(profile,favorite); }; Grid.SetColumn(favorite, 2); top.Children.Add(favorite); grid.Children.Add(top);
 		Grid metrics = new Grid { Margin = new Thickness(0, 14, 0, 0) }; metrics.ColumnDefinitions.Add(new ColumnDefinition()); metrics.ColumnDefinitions.Add(new ColumnDefinition()); metrics.ColumnDefinitions.Add(new ColumnDefinition());
 		metrics.Children.Add(Metric("ЗАДЕРЖКА", profile.LastLatency > 0 ? profile.LastLatency + " мс" : "—", LatencyColor(profile.LastLatency), 0)); metrics.Children.Add(Metric("ПРОВЕРКА", profile.HealthMeasurement == "https-profile" ? profile.LastCheckedUtc.ToLocalTime().ToString("t") : "—", Muted, 1)); metrics.Children.Add(Metric("СТАТУС", profile.HealthStatus ?? "Не проверен", profile.ConsecutiveFailures > 0 ? Danger : profile.LastLatency > 0 ? Green : Muted, 2)); Grid.SetRow(metrics, 1); grid.Children.Add(metrics); card.Child = grid;
@@ -3651,6 +3656,22 @@ public sealed partial class MainWindow : Window
         return card;
     }
     private StackPanel multiExitHealthPanel;
+    // Snapshot tests have no native process. Bind their results to the loaded assembly on disk.
+    private string ExitDisplayCoreKey() => ProfileHealthEvidence.CoreKey(snapshotMode
+        ? typeof(MainWindow).Assembly.Location : core.CorePath);
+
+    private bool CurrentExitContext(MultiExitHealthSnapshot group) =>
+        core.Status == CoreStatus.Connected && group != null && ReferenceEquals(group, core.Verification.MultiExits) &&
+        !string.IsNullOrEmpty(group.NetworkKey) && group.NetworkKey == ProfileHealthEvidence.NetworkKey() &&
+        !string.IsNullOrEmpty(group.CoreKey) && group.CoreKey == ExitDisplayCoreKey();
+
+    private int CurrentExitCount(MultiExitHealthSnapshot group)
+    {
+        if (!CurrentExitContext(group)) return 0;
+        var now = DateTime.UtcNow;
+        return group.Results.Count(exit => exit.IsFreshFor(state.Profiles.FirstOrDefault(p => p.Id == exit.Exit.ProfileId), now));
+    }
+
     private void UpdateMultiExitHealthPanel()
     {
         if(multiExitHealthPanel==null)return;
@@ -3676,12 +3697,17 @@ public sealed partial class MainWindow : Window
         }
         var group=core.Verification.MultiExits;
         if(group==null){multiExitHealthPanel.Children.Add(T("Проверяем каждый назначенный сервер…",12,Muted));return;}
+        bool activeContext = CurrentExitContext(group);
+        var now = DateTime.UtcNow;
         foreach(var exit in group.Results) {
-            string status=exit.Label(DateTime.UtcNow);
+            string status=exit.Label(now);
             var current=state.Profiles.FirstOrDefault(p=>p.Id==exit.Exit.ProfileId);
             string currentFingerprint = current == null || current.RetiredFromSubscription ? null : ExitProbeTarget.Fingerprint(current);
             bool changed = currentFingerprint != exit.Exit.ProfileFingerprint;
-            var row=T(exit.Exit.Name+" → "+status+(changed?" · снимок до изменения конфига":""),12,!changed&&exit.HasRecentSuccess(DateTime.UtcNow)?Green:Warning);
+            bool verified = activeContext && exit.IsFreshFor(current, now);
+            if (!activeContext || changed || (exit.Phase == ExitProbePhase.Verified && !verified))
+                status = "Нужна свежая проверка";
+            var row=T(exit.Exit.Name+" → "+status+(changed?" · снимок до изменения конфига":""),12,verified?Green:Warning);
             row.TextWrapping=TextWrapping.Wrap;row.Margin=new Thickness(0,6,0,0);multiExitHealthPanel.Children.Add(row);
         }
     }
@@ -4464,7 +4490,7 @@ public sealed partial class MainWindow : Window
 		grid2.ColumnDefinitions.Add(new ColumnDefinition());
 		StackPanel stackPanel = new StackPanel();
 		stackPanel.Children.Add(SectionTitle("ОФОРМЛЕНИЕ"));
-		stackPanel.Children.Add(T("Windows 11 · " + (state.Visual.DarkMode ? "Dark" : "Light") + " · Тема переключается в левой панели", 12, Muted));
+		stackPanel.Children.Add(T((state.Visual.ThemeName == ThemePalette.MaterialYou ? "Pixel" : state.Visual.ThemeName) + (state.Visual.DarkMode ? " · Тёмная" : " · Светлая") + " · Яркость переключается в левой панели", 12, Muted));
         Button tour = SmallButton("Начать обучение"); tour.Click += delegate { StartGuidedTour(); }; stackPanel.Children.Add(tour);
 		stackPanel.Children.Add(SectionTitle("ЗАПУСК", new Thickness(0.0, 20.0, 0.0, 10.0)));
 		stackPanel.Children.Add(TourAnchor("settings.startup", SettingCard("Запускать с Windows", "Открыть приложение после входа в Windows, без автоподключения", state.StartWithWindows, async delegate { await SetWindowsStartupAsync(false); })));
@@ -4936,6 +4962,7 @@ public sealed partial class MainWindow : Window
         finally { Mouse.OverrideCursor = null; }
     }
 
+    private long? lastConnectClick;
     private async Task ToggleConnectionAsync()
 	{
         if (VpnOnlyAvailableInDesktop && await ToggleVpnOnlyFromHomeAsync()) return;
@@ -5377,9 +5404,7 @@ public sealed partial class MainWindow : Window
         {detail = "Конфиг изменён · требуется переподключение"; color = Warning;}
         else
         {
-            bool fresh = result.IsFreshFor(profile, DateTime.UtcNow) &&
-                core.Verification.MultiExits.NetworkKey == ProfileHealthEvidence.NetworkKey() &&
-                core.Verification.MultiExits.CoreKey == ProfileHealthEvidence.CoreKey(core.CorePath);
+            bool fresh = result.IsFreshFor(profile, DateTime.UtcNow) && CurrentExitContext(core.Verification.MultiExits);
             detail = result.Phase == ExitProbePhase.Verified && !fresh ? "Нужна свежая проверка" : result.Label(DateTime.UtcNow);
             color = fresh ? Green : Warning;
         }
@@ -5406,10 +5431,19 @@ public sealed partial class MainWindow : Window
         if(core.LastConnectedRouting?.MultiServer!=null&&tunnelOk) {
             protectionIndicators.Children.Add(StatusPill("TUN","активен",Green));
             if(core.Verification.MultiExits==null)protectionIndicators.Children.Add(StatusPill("ВЫХОДЫ","проверяются",Warning));
-            else foreach(var exit in core.Verification.MultiExits.Results) {
-                var pill=StatusPill(exit.Exit.Name,exit.Label(DateTime.UtcNow),exit.HasRecentSuccess(DateTime.UtcNow)?Green:Warning);
+            else {
+                var group = core.Verification.MultiExits;
+                bool activeContext = CurrentExitContext(group);
+                var now = DateTime.UtcNow;
+                foreach(var exit in group.Results) {
+                var profile = state.Profiles.FirstOrDefault(p => p.Id == exit.Exit.ProfileId);
+                bool verified = activeContext && exit.IsFreshFor(profile,now);
+                string label = !activeContext || (exit.Phase == ExitProbePhase.Verified && !verified)
+                    ? "Нужна свежая проверка" : exit.Label(now);
+                var pill=StatusPill(exit.Exit.Name,label,verified?Green:Warning);
                 pill.ToolTip="Проверка активного снимка подключения. Изменённые конфиги требуют повторного подключения.";
                 protectionIndicators.Children.Add(pill);
+                }
             }
             return;
         }
@@ -5538,7 +5572,8 @@ public sealed partial class MainWindow : Window
 		if (core.Status == CoreStatus.Connected)
 		{
             if(core.LastConnectedRouting?.MultiServer!=null)return !core.Verification.Completed?"Проверяем назначенные серверы":
-                HasVerifiedConnection(core.Verification)?"Все выходы проверены":"Проверка выходов не подтверждена";
+                HasVerifiedConnection(core.Verification)?"Все выходы проверены":
+                CurrentExitCount(core.Verification.MultiExits)>0?"Часть выходов не подтверждена":"Проверка выходов не подтверждена";
 			return !core.Verification.Completed ? "Проверяем соединение" : !core.Verification.InternetOk ? "Нет доступа в интернет" :
 				core.Verification.ProfileProbe?.Supported == true && !core.Verification.ProfileProbe.Success ? "Профиль не прошёл проверку" :
 				HasVerifiedConnection(core.Verification) ? "Вы защищены" : "Туннель включён";
@@ -5559,7 +5594,9 @@ public sealed partial class MainWindow : Window
         if (gamingSession != null && core.Status == CoreStatus.Connected) return gamingSession.GameOnly ? "Отдельный конфиг используется только для игровых EXE. Остальные приложения выходят напрямую." : "Игра использует отдельный выход. Остальные приложения работают по обычным правилам NOVA.";
 		if (core.Status == CoreStatus.Connected)
 		{
-            if(core.LastConnectedRouting?.MultiServer!=null)return core.Verification.MultiExits?.Summary??"Отдельный HTTPS-запрос через каждый назначенный сервер. Назначения сохраняются при ошибке проверки.";
+            if(core.LastConnectedRouting?.MultiServer!=null)return core.Verification.MultiExits is MultiExitHealthSnapshot group
+                ? "HTTPS через назначенные серверы: " + CurrentExitCount(group) + " из " + group.Results.Count + " подтверждены."
+                : "Отдельный HTTPS-запрос через каждый назначенный сервер. Назначения сохраняются при ошибке проверки.";
 			return !core.Verification.Completed ? "Туннель включён. Проверяем доступ в интернет через выбранный профиль." :
 				!core.Verification.InternetOk ? "Контрольный HTTPS-запрос не прошёл. Выберите зелёную точку на карте." :
 				core.Verification.ProfileProbe?.Supported == true && !core.Verification.ProfileProbe.Success ? "Интернет доступен, но HTTPS через выбранный VPN-профиль не прошёл. Выберите зелёную точку на карте." :

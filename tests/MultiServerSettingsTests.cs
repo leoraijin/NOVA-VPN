@@ -63,7 +63,23 @@ class MultiServerSettingsTests
         invalid=clone.MultiServer.Copy();invalid.Rules.Add(invalid.Rules[0].Copy());Check(Roundtrip(invalid).Rules.Count == 3 && invalid.Compile(new[]{"fr","us"}).Decide(@"C:\Apps\ChatGPT.exe", null).Effective.ProfileId == "us");
         invalid=clone.MultiServer.Copy();invalid.RequiresRebinding=true;Check(Refuses(()=>Roundtrip(invalid).Compile(new[]{"fr","us"})));
         var fixture=Path.Combine(args[0],"settings-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixture);
-        var state=new AppState {Routing=clone};
+        foreach (var style in new[]{ThemePalette.Windows,ThemePalette.MaterialYou,ThemePalette.OneUi,ThemePalette.IosLiquidGlass,ThemePalette.AmberGlass})
+        foreach (bool dark in new[]{false,true}) {
+            var v=new VisualPreferences{ThemeName=style,DarkMode=dark,DesignSchemaVersion=1,
+                AccentHex="#2468AB",MaterialHue=196,TextScale=1.25,ReduceMotion=true};
+            v.StoreActiveThemeSettings();
+            var restoredVisual=Roundtrip(Roundtrip(v));
+            Check(restoredVisual.ThemeName==style && restoredVisual.DarkMode==dark && restoredVisual.DesignSchemaVersion==2);
+            Check(restoredVisual.ThemeOverrides.ContainsKey(style) && restoredVisual.MaterialHue==196 && restoredVisual.TextScale==1.25);
+            var cloned=FullTransfer.Copy(new AppState{Visual=restoredVisual});
+            StateStore.NormalizeForSerialization(cloned);
+            Check(cloned.Visual.ThemeName==style && cloned.Visual.AccentHex=="#2468AB" && cloned.Visual.ReduceMotion && cloned.Visual.DarkMode==dark);
+        }
+        var legacy=Roundtrip(new VisualPreferences{ThemeName=ThemePalette.WindowsDark});
+        Check(legacy.DarkMode && legacy.ThemeName==ThemePalette.Windows);
+        legacy.DarkMode=false;legacy.ThemeName="Pixel";StateStore.NormalizeForSerialization(new AppState{Visual=legacy});
+        Check(!legacy.DarkMode && legacy.ThemeName==ThemePalette.MaterialYou);
+        var state=new AppState {Routing=clone,Visual=legacy};state.Visual.MaterialHue=188;
         var full=Path.Combine(fixture,"full.json");PortableConfigService.Export(state,full);
         Check(PortableConfigService.Import(full).Routing.MultiServer.Rules[0].ProfileId=="us");
         var portable=Path.Combine(fixture,"settings.json");PortableConfigService.ExportSettingsOnly(state,portable);
@@ -74,6 +90,8 @@ class MultiServerSettingsTests
         Check(Refuses(()=>imported.Routing.MultiServer.Compile(new[]{"fr","us"})));
         imported.Routing.MultiServer.RequiresRebinding=false;
         var target=new AppState();PortableConfigService.ApplySettingsOnly(target,imported);
+        Check(target.Visual.ThemeName==ThemePalette.MaterialYou && !target.Visual.DarkMode && target.Visual.MaterialHue==188);
+        Check(PortableConfigService.Import(full).Visual.ThemeName==ThemePalette.MaterialYou);
         Check(target.Routing.MultiServer.RequiresRebinding);
         Check(!imported.Routing.MultiServer.RequiresRebinding);
         Check(Refuses(()=>ConfigBuilder.Build(new VpnProfile(),clone)));

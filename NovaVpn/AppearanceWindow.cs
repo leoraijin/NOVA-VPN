@@ -1,11 +1,11 @@
-﻿using System;
+using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 
 namespace NovaVpn;
 
-// Theme selection lives in the main sidebar. This dialog owns accessibility only.
+// Edit a clone so dismissing the dialog never mutates the active theme.
 public sealed class AppearanceWindow : Window
 {
     private readonly VisualPreferences working;
@@ -32,6 +32,27 @@ public sealed class AppearanceWindow : Window
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.Children.Add(new TextBlock { Text = Title, FontSize = 24 * working.TextScale, FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,20) });
         var body = new StackPanel();
+        var styles = new ComboBox { Name="DesignStyle", MinHeight=36, Margin=new Thickness(0,6,0,12) };
+        System.Windows.Automation.AutomationProperties.SetName(styles,"Оформление");
+        foreach(var style in ThemePalette.ThemeNames)
+            styles.Items.Add(new ComboBoxItem { Content=style==ThemePalette.MaterialYou?"Pixel":style, Tag=style });
+        if (Array.IndexOf(ThemePalette.ThemeNames,working.ThemeName)<0)
+            styles.Items.Add(new ComboBoxItem { Content=working.ThemeName, Tag=working.ThemeName });
+        foreach(ComboBoxItem item in styles.Items) if((string)item.Tag==working.ThemeName)styles.SelectedItem=item;
+        body.Children.Add(styles);
+        var hue = new Slider { Name="PixelHue", Minimum=0, Maximum=360, Value=working.MaterialHue, Margin=new Thickness(0,4,0,18) };
+        var hueTitle = new TextBlock { Text="Оттенок Pixel", Foreground=Foreground };
+        System.Windows.Automation.AutomationProperties.SetName(hue,"Оттенок Pixel");
+        body.Children.Add(hueTitle);
+        body.Children.Add(hue);
+        void RefreshHue() => hueTitle.Visibility=hue.Visibility=working.ThemeName==ThemePalette.MaterialYou?Visibility.Visible:Visibility.Collapsed;
+        RefreshHue();
+        hue.ValueChanged += delegate { working.MaterialHue=hue.Value; };
+        styles.SelectionChanged += delegate {
+            if (!(styles.SelectedItem is ComboBoxItem item)) return;
+            working.ThemeName=(string)item.Tag;
+            RefreshHue();
+        };
         var label = new TextBlock { Text = "Размер текста · " + Math.Round(working.TextScale * 100) + "%", FontSize = 14 * working.TextScale, Margin = new Thickness(0,0,0,8) };
         body.Children.Add(label);
         var slider = new Slider { Minimum = 100, Maximum = 150, Value = Math.Max(100, working.TextScale * 100), TickFrequency = 5, IsSnapToTickEnabled = true, Margin = new Thickness(0,8,0,24) };

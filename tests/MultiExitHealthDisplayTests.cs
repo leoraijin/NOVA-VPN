@@ -39,6 +39,13 @@ static class MultiExitHealthDisplayTests
             typeof(CoreManager).GetField("verification",Flags).SetValue(core,proof);
             Check((string)headline.Invoke(window,null)=="Проверка выходов не подтверждена","one failure does not claim all internet is down or all exits are protected");
             var page=(DependencyObject)typeof(MainWindow).GetMethod("BuildMultiServerRoutingPage",Flags).Invoke(window,null);
+            Check(!Texts(page).Any(t=>t.Contains("15 мс")),"different network cannot show stale latency");
+            var evidence=typeof(MainWindow).Assembly.GetType("NovaVpn.ProfileHealthEvidence");
+            string network=(string)evidence.GetMethod("NetworkKey").Invoke(null,null);
+            string coreKey=(string)evidence.GetMethod("CoreKey").Invoke(null,new object[]{typeof(MainWindow).Assembly.Location});
+            typeof(ConnectionVerification).GetProperty("MultiExits").GetSetMethod(true).Invoke(proof,new object[]{new MultiExitHealthSnapshot(exits,network,coreKey)});
+            typeof(MainWindow).GetMethod("UpdateMultiExitHealthPanel", Flags).Invoke(window,null);
+            Check((string)headline.Invoke(window,null)=="Часть выходов не подтверждена","live partial failure");
             var text=Texts(page).ToArray();
             Check(text.Any(t=>t.Contains("France → HTTPS подтверждён")&&t.Contains("15 мс")),"successful exit has its own latency");
             Check(text.Any(t=>t.Contains("USA → HTTPS не подтверждён")),"failed exit is separately visible");
@@ -68,9 +75,7 @@ static class MultiExitHealthDisplayTests
             Check(Texts(home).Any(t=>t.Contains("HTTPS не подтверждён")&&t.Contains("сайтов: 1")),"separate secondary failure on home");
             var update=typeof(MainWindow).GetMethod("UpdateHomeVpn2Status",Flags);
             var ok=new ExitProbeResult(new ExitProbeTarget("us","USA",ExitProbeTarget.Fingerprint(us),ExitProbePhase.Queued),ExitProbePhase.Verified,42,DateTime.UtcNow,"https://example.test/");
-            var evidence=typeof(MainWindow).Assembly.GetType("NovaVpn.ProfileHealthEvidence");
-            string network=(string)evidence.GetMethod("NetworkKey").Invoke(null,null);
-            string coreKey=(string)evidence.GetMethod("CoreKey").Invoke(null,new object[]{core.CorePath});
+
             typeof(ConnectionVerification).GetProperty("MultiExits").GetSetMethod(true).Invoke(proof,new object[]{new MultiExitHealthSnapshot(new[]{exits[0],ok},network,coreKey)});
             update.Invoke(window,null);
             Check(Texts(home).Any(t=>t.Contains("42 мс")&&t.Contains("сайтов: 1")),"secondary own latency missing");

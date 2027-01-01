@@ -32,19 +32,48 @@ public sealed class ThemePalette
 	public Color BackdropStart;
 	public Color BackdropMiddle;
 	public Color BackdropEnd;
-	public static readonly string[] ThemeNames = { Windows };
+	public static readonly string[] ThemeNames = { Windows, MaterialYou };
     // Legacy names are accepted only to migrate stored preferences.
     public static bool IsLegacyDark(string name) =>
         string.Equals(name, WindowsDark, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(name, "Dark", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(name, "NOVA Dark", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(name, "OLED Black", StringComparison.OrdinalIgnoreCase);
-    public static string NormalizeName(string name) => Windows;
+    public static string NormalizeName(string name)
+    {
+        if (string.Equals(name,"Pixel",StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(name,"MATERIAL_YOU",StringComparison.OrdinalIgnoreCase)) return MaterialYou;
+        foreach (var known in new[]{ MaterialYou, IosLiquidGlass, AmberGlass, OneUi })
+            if (string.Equals(name,known,StringComparison.OrdinalIgnoreCase)) return known;
+        return Windows;
+    }
     public static ThemePalette Create(VisualPreferences preferences)
     {
         bool dark = preferences?.DarkMode == true || IsLegacyDark(preferences?.ThemeName);
         ThemePalette palette = dark ? Dark() : Light();
-        palette.Name = Windows;
+        palette.Name = NormalizeName(preferences?.ThemeName);
+        if (palette.Name == MaterialYou)
+        {
+            double hue = preferences.MaterialHue * Math.PI / 180;
+            double offset = hue - 275 * Math.PI / 180;
+            Color Tone(double light, double amplitude)
+            {
+                byte Channel(double shift) => (byte)Math.Round(Clamp(light + amplitude * Math.Cos(offset + shift),0,255));
+                return Color.FromRgb(Channel(-1.6),Channel(2.6),Channel(0));
+            }
+            palette.Bg = dark ? Parse("#141218") : Parse("#FEF7FF");
+            palette.Sidebar = dark ? Parse("#1D1B20") : Parse("#F3EDF7");
+            palette.Surface = dark ? Parse("#211F26") : Parse("#FFFFFF");
+            palette.Surface2 = dark ? Parse("#2B2930") : Parse("#F3EDF7");
+            palette.Input = palette.Surface2;
+            palette.Text = dark ? Parse("#E6E0E9") : Parse("#1D1B20");
+            palette.Muted = dark ? Parse("#CAC4D0") : Parse("#49454F");
+            palette.Accent = dark ? Tone(201,48) : Tone(95,65);
+            palette.AccentLight = palette.Accent;
+            palette.SoftSelection = Blend(palette.Surface,palette.Accent,dark?.23:.14);
+            palette.Border = Blend(palette.Surface,palette.Text,.28);
+            palette.BackdropStart = palette.BackdropEnd = palette.BackdropMiddle = palette.Bg;
+        }
         palette.AccentForeground = ReadableForeground(palette.Accent);
         if (preferences?.HighContrast == true || System.Windows.SystemParameters.HighContrast)
         {
@@ -57,7 +86,10 @@ public sealed class ThemePalette
         }
         return palette;
     }
-	public static Color ReadableForeground(Color background) => ContrastRatio(background, Colors.White) >= 4.5 ? Colors.White : Colors.Black;
+	public Color SelectionText(Color preferred) =>
+        SoftSelection == Accent ? AccentForeground :
+        ContrastRatio(preferred, SoftSelection) >= 4.5 ? preferred : ReadableForeground(SoftSelection);
+    public static Color ReadableForeground(Color background) => ContrastRatio(background, Colors.White) >= 4.5 ? Colors.White : Colors.Black;
 	public Color Map(string hex)
 	{
 		switch ((hex ?? "").ToUpperInvariant())

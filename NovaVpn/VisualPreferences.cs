@@ -43,16 +43,10 @@ public sealed class VisualPreferences
     private void AfterDeserialize(StreamingContext context) { MigrateWindowsDesign(); }
     public void MigrateWindowsDesign()
     {
-        if (DesignSchemaVersion >= 1) { ThemeName = ThemePalette.Windows; return; }
-        DarkMode = DarkMode || ThemePalette.IsLegacyDark(ThemeName);
-        ThemeName = ThemePalette.Windows;
-        AccentHex = SuccessHex = CustomBackgroundPath = "";
-        CornerRadius = 8; SurfaceOpacity = 1; BackgroundMode = "Solid";
-        GlowIntensity = BackgroundBlur = BackgroundDim = GlassShadow = GlassHighlight = 0;
-        ConnectButtonStyle = "Windows"; Density = "Standard";
-        AnimationSpeed = 1; AnimationFrameRate = 60;
-        ThemeOverrides = new Dictionary<string, VisualThemeOverrides>(StringComparer.OrdinalIgnoreCase);
-        DesignSchemaVersion = 1;
+        if (DesignSchemaVersion >= 2) return;
+        DarkMode |= ThemePalette.IsLegacyDark(ThemeName);
+        ThemeName = ThemePalette.NormalizeName(ThemeName);
+        DesignSchemaVersion = 2;
     }
 	public VisualPreferences Clone()
 	{
