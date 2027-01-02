@@ -1,0 +1,120 @@
+name: NOVA isolated Ubuntu KVM inventory
+on:
+  push:
+    branches: [codex/ux-kvm-inventory]
+permissions: {}
+jobs:
+  inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 9
+    steps:
+      - name: Boot only disposable firmware with no system disk or network
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_ARCH" = X64
+          test "$GITHUB_REPOSITORY" = leoraijin/NOVA-VPN
+          test "$(lsb_release -sc)" = noble
+          echo "Logical CPUs: $(nproc)"
+          lscpu | grep -E '^Model name|^Hypervisor vendor|^Virtualization:'
+          free -m
+          df -B1 "$RUNNER_TEMP"
+          test -c /dev/kvm
+          stat -c 'KVM %a %U %G' /dev/kvm
+          for p in qemu-system-x86 ovmf swtpm; do
+            dpkg-query -W "$p" || echo "Not preinstalled: $p"
+          done
+          list=$(mktemp --suffix=.list)
+          key=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+          test -r "$key"
+          for suite in noble noble-updates noble-security; do
+            echo "deb [signed-by=$key] https://archive.ubuntu.com/ubuntu $suite main universe" >> "$list"
+          done
+          chmod 644 "$list"
+          opts=(-o Dir::Etc::sourcelist="$list" -o Dir::Etc::sourceparts=- -o Acquire::Retries=2 -o APT::Update::Error-Mode=any)
+          sudo -n apt-get "${opts[@]}" update -qq
+          apt-cache "${opts[@]}" policy qemu-system-x86 ovmf swtpm
+          sudo -n env DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y --no-install-recommends qemu-system-x86 ovmf swtpm
+          dpkg-query -W qemu-system-x86 ovmf swtpm
+          df -B1 "$RUNNER_TEMP"
+          cd "$(mktemp -d "$RUNNER_TEMP/firmware.XXXXXX")"
+          run=()
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+            test "$(stat -c %G /dev/kvm)" = kvm
+            run=(sudo -n -u "$(id -un)" -g kvm)
+          fi
+          "${run[@]}" /usr/bin/python3 -I -B -u - <<'PY'
+          import json, os, pathlib, shutil, socket, subprocess, time
+          P = pathlib.Path
+          assert os.geteuid() != 0 and P('/dev/kvm').is_char_device()
+          firmware = P('/usr/share/OVMF')
+          code = firmware / 'OVMF_CODE_4M.secboot.fd'
+          template = firmware / 'OVMF_VARS_4M.ms.fd'
+          assert code.is_file() and template.is_file()
+          shutil.copyfile(template, 'vars.fd')
+          print('Firmware:', code.name, template.name)
+          def ready(process, path):
+              for _ in range(150):
+                  if process.poll() is not None:
+                      raise RuntimeError(f'{process.args[0]} exited {process.returncode}')
+                  if P(path).is_socket():
+                      return
+                  time.sleep(.1)
+              raise TimeoutError(path)
+          def stop(process):
+              if process.poll() is None:
+                  process.terminate()
+                  try:
+                      process.wait(5)
+                  except subprocess.TimeoutExpired:
+                      process.kill()
+                      process.wait()
+          tpm = subprocess.Popen(['/usr/bin/swtpm','socket','--tpm2','--tpmstate','dir=.',
+                                  '--ctrl','type=unixio,path=tpm.sock','--log','file=tpm.log,level=5'])
+          try:
+              ready(tpm,'tpm.sock')
+              vm = subprocess.Popen(['/usr/bin/qemu-system-x86_64','-no-user-config','-nodefaults',
+                  '-machine','q35,accel=kvm,smm=on','-cpu','host','-smp','2','-m','4096',
+                  '-global','driver=cfi.pflash01,property=secure,value=on',
+                  '-drive',f'if=pflash,unit=0,format=raw,readonly=on,file={code}',
+                  '-drive','if=pflash,unit=1,format=raw,file=vars.fd',
+                  '-chardev','socket,id=chrtpm,path=tpm.sock',
+                  '-tpmdev','emulator,id=tp0,chardev=chrtpm','-device','tpm-crb,tpmdev=tp0',
+                  '-nic','none','-display','none','-serial','none','-monitor','none','-no-reboot',
+                  '-qmp','unix:qmp.sock,server=on,wait=off','-S'])
+              try:
+                  ready(vm,'qmp.sock')
+                  with socket.socket(socket.AF_UNIX) as s:
+                      s.settimeout(8)
+                      s.connect('qmp.sock')
+                      f=s.makefile('rb')
+                      assert 'QMP' in json.loads(f.readline())
+                      def q(command):
+                          s.sendall(json.dumps({'execute':command}).encode()+b'\n')
+                          while True:
+                              reply=json.loads(f.readline())
+                              if 'event' in reply: continue
+                              if 'error' in reply: raise RuntimeError(reply['error'])
+                              return reply['return']
+                      q('qmp_capabilities')
+                      kvm=q('query-kvm')
+                      chips=q('query-tpm')
+                      print('KVM', kvm, 'TPM', chips)
+                      assert kvm['enabled'] and kvm['present']
+                      assert len(chips)==1 and chips[0]['model']=='tpm-crb' and chips[0]['options']['type']=='emulator'
+                      assert len(q('query-cpus-fast'))==2
+                      assert not any(d['class_info']['class']>>8==2 for b in q('query-pci') for d in b['devices'])
+                      q('cont')
+                      time.sleep(10)
+                      status=q('query-status')
+                      print('Guest', status, 'swtpm log bytes', P('tpm.log').stat().st_size)
+                      assert status['running'] and tpm.poll() is None
+                      q('quit')
+                  vm.wait(8)
+                  print('PASS: diskless, no NIC, QMP KVM enabled, OVMF secure-capable firmware and TPM2 emulator')
+              finally:
+                  stop(vm)
+          finally:
+              stop(tpm)
+          PY
