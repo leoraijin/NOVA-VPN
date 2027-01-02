@@ -21,6 +21,10 @@ public static class ReleaseNotesService
 {
 	private static readonly List<ReleaseNoteEntry> Notes = new List<ReleaseNoteEntry>
 	{
+        new ReleaseNoteEntry(new Version(2, 6, 36),
+            "Обновлены оформления Pixel и Windows 11. На главной виден статус каждого VPN-сервера.",
+            "Перед импортом можно проверить список конфигураций. Если изменение маршрутов требует переподключения, NOVA запросит подтверждение.",
+            "Для установки обновления из приложения нужно отключить VPN и подтвердить установку. Перед запуском NOVA сверяет размер и SHA-256 файла. При установленной службе защиты доступно ручное обновление."),
         new ReleaseNoteEntry(new Version(2, 6, 35),
             "Добавлены импорт .ovpn и отдельное подключение через OpenVPN Community 2.7.10-I001 x64. Требуется установка движка. Правила разделения трафика NOVA в этом режиме не применяются."),
         new ReleaseNoteEntry(new Version(2, 6, 33),
@@ -202,11 +206,12 @@ public static class ReleaseNotesService
 	{
 		if (currentVersion == null) throw new ArgumentNullException(nameof(currentVersion));
 		Version lastSeen;
-		bool hasLastSeen = Version.TryParse(lastSeenVersion, out lastSeen);
-		if (hasLastSeen && lastSeen.Revision < 0) lastSeen = new Version(lastSeen.Major, lastSeen.Minor, lastSeen.Build, 0);
+		bool hasLastSeen = Version.TryParse(lastSeenVersion, out lastSeen) && lastSeen.Build >= 0;
+		if (hasLastSeen) lastSeen = Normalize(lastSeen);
+		currentVersion = Normalize(currentVersion);
 		return Notes
-			.Where(note => note.Version.CompareTo(currentVersion) <= 0 && (!hasLastSeen || note.Version.CompareTo(lastSeen) > 0))
-			.OrderBy(note => note.Version)
+			.Where(note => Normalize(note.Version) <= currentVersion && (!hasLastSeen || Normalize(note.Version) > lastSeen))
+			.OrderBy(note => Normalize(note.Version))
 			.ToList();
 	}
 
@@ -217,6 +222,6 @@ public static class ReleaseNotesService
 
 	private static Version Normalize(Version version)
 	{
-		return version.Revision < 0 ? new Version(version.Major, version.Minor, version.Build, 0) : version;
+		return version.Build >= 0 && version.Revision < 0 ? new Version(version.Major, version.Minor, version.Build, 0) : version;
 	}
 }
