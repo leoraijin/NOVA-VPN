@@ -39,12 +39,14 @@ jobs:
           dpkg-query -W qemu-system-x86 ovmf swtpm
           df -B1 "$RUNNER_TEMP"
           cd "$(mktemp -d "$RUNNER_TEMP/firmware.XXXXXX")"
-          run=()
           if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
             test "$(stat -c %G /dev/kvm)" = kvm
-            run=(sudo -n -u "$(id -un)" -g kvm)
+            test "$(stat -c %U /dev/kvm)" = root
+            sudo -n chown "$(id -un)" /dev/kvm
+            trap 'sudo -n chown root /dev/kvm' EXIT
           fi
-          "${run[@]}" /usr/bin/python3 -I -B -u - <<'PY'
+          test -r /dev/kvm && test -w /dev/kvm
+          /usr/bin/python3 -I -B -u - <<'PY'
           import json, os, pathlib, shutil, socket, subprocess, time
           P = pathlib.Path
           assert os.geteuid() != 0 and P('/dev/kvm').is_char_device()
