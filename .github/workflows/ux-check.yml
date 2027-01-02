@@ -1,7 +1,7 @@
-name: UX Windows isolated acceptance
+name: NOVA Windows source-only regression
 on:
   push:
-    branches: [codex/ux-uia-2636]
+    branches: [codex/qa-source-7e4fb49]
 permissions:
   contents: read
 jobs:
@@ -15,6 +15,14 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
       - uses: actions/checkout@v4
+        with:
+          ref: 7e4fb498fb9cc503649a3ef0acfbb746ca76fc00
+          persist-credentials: false
+      - name: Require exact candidate source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '7e4fb498fb9cc503649a3ef0acfbb746ca76fc00') { throw 'Source mismatch' }
+          Write-Host "Tested checkout $(git rev-parse HEAD) on $env:RUNNER_OS $env:RUNNER_ARCH"
       - name: Check signed OpenVPN, import, TCP and UDP on an isolated adapter
         shell: pwsh
         run: |
@@ -37,6 +45,10 @@ jobs:
           & 'bin/Release/OpenVpnTests.exe' $bin --runner-tun
           if ($LASTEXITCODE) { throw 'Windows OpenVPN adapter test failed' }
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, upgrade-2635]
 
     runs-on: windows-2022
     timeout-minutes: 60
@@ -46,6 +58,14 @@ jobs:
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
       - uses: actions/checkout@v4
+        with:
+          ref: 7e4fb498fb9cc503649a3ef0acfbb746ca76fc00
+          persist-credentials: false
+      - name: Require exact candidate source
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne '7e4fb498fb9cc503649a3ef0acfbb746ca76fc00') { throw 'Source mismatch' }
+          Write-Host "Tested checkout $(git rev-parse HEAD) on $env:RUNNER_OS $env:RUNNER_ARCH"
       - name: Restore verified public runtime payload
         shell: pwsh
         run: |
@@ -63,7 +83,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.4'
-          cache-dependency-path: work/sing-box/go.sum
+          cache: false
       - name: Build patched sing-box and archive its sources
         shell: pwsh
         env:
@@ -211,6 +231,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Home config transfer layout tests failed' }
           powershell -NoProfile -STA -File tests/InteractiveMapTests.ps1 -AssemblyPath 'bin/Release/NOVA VPN.exe' -CorePath 'work/payload/core/sing-box.exe' -WorkPath 'work/interactive-map-tests'
           if ($LASTEXITCODE -ne 0) { throw 'Interactive map and HTTPS probe regression failed' }
+      - name: Check release notes and startup update dialog on disposable desktop
+        shell: powershell
+        run: |
+          ./tests/ReleaseNotesTests.ps1 -AssemblyPath 'bin/Release/NOVA VPN.exe'
+          ./tests/StartupUpdatePromptTests.ps1 -AssemblyPath 'bin/Release/NOVA VPN.exe'
       - name: Package and verify
         shell: pwsh
         run: |
@@ -239,70 +264,6 @@ jobs:
           } finally { $archive.Dispose() }
           '{0}  {1}' -f (Get-FileHash -LiteralPath $complete).Hash.ToLowerInvariant(), (Split-Path $complete -Leaf) |
             Set-Content "$complete.sha256" -Encoding ascii
-          git archive --format=zip --output="outputs/NOVA-VPN-Windows-$version-source.zip" HEAD
-          if ($LASTEXITCODE -ne 0) { throw 'Source archive failed' }
-          $notes = "docs/WINDOWS-$version-RELEASE-NOTES.md"
-          if (!(Test-Path -LiteralPath $notes)) { throw "Missing release notes: $notes" }
-          Copy-Item -LiteralPath $notes -Destination outputs/RELEASE-NOTES.md
-          @"
-          Build commit: $env:GITHUB_SHA
-          Routing entry UI: eight lists, independent edits, add/delete, multiline paste, Zapret locks, light/dark and narrow layout checks: PASS.
-          Desktop UI, legacy recovery, scroll and installer regressions above: PASS.
-          Built patched Reality Core and sing-box from pinned revisions. DNS latency tests passed for both cores, plus the Reality Core first-datagram regression. The remaining runtime payload was restored from checksum-pinned 2.6.15.
-          Windows Wintun on a disposable runner: TCP, UDP and DNS packets through 1, 2 and 10 exits on both cores: PASS.
-          Windows map background activity and cancellation regression: PASS.
-          Network scenarios used isolated test servers.
-          "@ | Set-Content outputs/VERIFICATION.txt -Encoding utf8
-          Get-ChildItem outputs -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content outputs/SHA256SUMS.txt -Encoding ascii
-          # Publish the dot-separated installer name used by the existing updater.
-          Move-Item -LiteralPath "outputs/NOVA VPN Setup $version.exe" -Destination "work/NOVA VPN Setup $version.exe"
-          Get-ChildItem outputs -File | Where-Object Name -ne SHA256SUMS.txt | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content outputs/SHA256SUMS.txt -Encoding ascii
-      - name: Verify installed files and upgrade from the stable Windows release
-        shell: pwsh
-        run: |
-          $baseline = 'work/NOVA.VPN.Setup.2.6.22.exe'
-          Invoke-WebRequest 'https://github.com/leoraijin/NOVA-VPN/releases/download/v2.6.22/NOVA.VPN.Setup.2.6.22.exe' -OutFile $baseline
-          if ((Get-FileHash -LiteralPath $baseline).Hash -ne '13C11C974235417E574D8021A65C6BA22F7B4A403AE672881C895203D703632A') { throw 'Baseline installer SHA-256 mismatch' }
-          $version = ([Version](Get-Item -LiteralPath 'bin/Release/NOVA VPN.exe').VersionInfo.FileVersion).ToString(3)
-          powershell -NoProfile -STA -File tests/InstallerUpgradeIntegration.ps1 -BaselineInstaller $baseline -CandidateInstaller "work/complete/NOVA.VPN.Setup.$version.exe"
-          if ($LASTEXITCODE -ne 0) { throw 'Installer upgrade integration failed' }
-      - name: Save verified packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: NOVA-VPN-Windows-verified
-          path: |
-            outputs/*-Complete.zip*
-            outputs/NOVA.VPN.Setup.*.exe
-          retention-days: 1
-          if-no-files-found: error
-  verify-clean-install:
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [clean, upgrade-2635]
-    needs: build
-    permissions:
-      contents: read
-      actions: read
-    runs-on: windows-2022
-    timeout-minutes: 15
-    steps:
-      - name: Require ephemeral GitHub runner
-        shell: pwsh
-        run: |
-          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted runner required' }
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: NOVA-VPN-Windows-verified
-          path: outputs
       - name: Verify clean install from the complete archive
         shell: pwsh
         run: |
@@ -328,19 +289,8 @@ jobs:
             powershell -NoProfile -STA -File tests/InstallerUpgradeIntegration.ps1 -CleanInstallOnly -CandidateInstaller $installers[0].FullName
           }
           if ($LASTEXITCODE -ne 0) { throw 'Candidate clean install failed' }
-  accessibility:
-    needs: build
-    runs-on: windows-2022
-    timeout-minutes: 18
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@v4
-        with:
-          name: NOVA-VPN-Windows-verified
-          path: outputs
       - name: Check packaged UI on all eight routes and five designs
+        if: matrix.scenario == 'clean'
         shell: powershell
         run: |
           if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted required' }
