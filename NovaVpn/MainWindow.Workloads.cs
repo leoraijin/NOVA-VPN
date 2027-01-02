@@ -56,6 +56,8 @@ public sealed partial class MainWindow
                     var current = state.Profiles.FirstOrDefault(p => p.Id == endpoint.ProfileId);
                     string error = ProfileCollectionService.Exclusion(state, current); if (error != null) throw new InvalidOperationException(error);
                     workloadMessages.Remove(endpoint.Id);
+                    using var transition = core.Updates.TryBeginTransition();
+                    if (transition == null || closing) return;
                     await workloadBandwidth.StartAsync(state,endpoint,current,core.ProbeCorePath,mapHealthCancellation.Token);
                     await ReconcileWorkloadsAsync();
                 } catch (OperationCanceledException) { workloadMessages[endpoint.Id] = "Запуск отменён."; }

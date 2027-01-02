@@ -316,6 +316,7 @@ public sealed partial class MainWindow : Window
             StartClaudeUpdates();
             ScheduleRetiredProfileCleanup();
 			await UpdateSubscriptionsIfDueAsync(false);
+            if (closing || core.Updates.Reserved) return;
 			SyncSubscriptionTimer();
 			if (RoutingOverlayService.IsZapretMode(state.Zapret?.Mode) && !zapret.IsRunning && CanStartOrdinaryNetworkOnLoad())
 			{
@@ -342,11 +343,13 @@ public sealed partial class MainWindow : Window
 					Toast("Zapret не запустился при восстановлении режима: " + LogSanitizer.Sanitize(ex.Message), Warning);
 				}
 			}
-			if (await CheckApplicationUpdatesOnStartupAsync()) return;
+			if (await CheckApplicationUpdatesOnStartupAsync() || closing || core.Updates.Reserved) return;
 			if (core.Status != CoreStatus.Connected) { directExternalIp = await ExternalIpService.GetAsync(); if (currentPage == "home") RefreshCurrentPage(); }
-			if (!startupRecoveryFailed && !WindowsStartupLaunch && state.AutoConnect && HasConnectionSelection && state.PauseUntilUtc <= DateTime.UtcNow)
+			if (CanAutoStartAfterUpdateCheck() && !startupRecoveryFailed && !WindowsStartupLaunch && state.AutoConnect && HasConnectionSelection && state.PauseUntilUtc <= DateTime.UtcNow)
 			{
-				if (!await TryHandleVpnOnlyStartupAsync(startupCancellation.Token)) await ToggleConnectionAsync();
+				using var autoStart = core.Updates.TryBeginTransition();
+                if (autoStart != null && !await TryHandleVpnOnlyStartupAsync(startupCancellation.Token) &&
+                    CanAutoStartAfterUpdateCheck()) await ToggleConnectionAsync();
 			}
 			ShowReleaseNotesIfNeeded();
 		};
@@ -1917,6 +1920,7 @@ public sealed partial class MainWindow : Window
 		button.IsEnabled = false;
 		try
 		{
+			if (!IdleForApplicationUpdate()) { ExplainUpdateDelay(); return; }
 			using (AppUpdateService updater = new AppUpdateService())
 			{
 				Toast("Ищу последнюю версию на GitHub…", Muted);
@@ -1932,7 +1936,7 @@ public sealed partial class MainWindow : Window
 					Toast("Установлена последняя версия NOVA VPN.", Green);
 					return;
 				}
-				await DownloadAndLaunchApplicationUpdateAsync(updater, latest);
+				await DownloadAndLaunchApplicationUpdateAsync(updater, latest, () => ApplicationUpdateDialog(latest.Version, false) == 0);
 			}
 		}
 		catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -1950,31 +1954,86 @@ public sealed partial class MainWindow : Window
 		}
 	}
 
-	private async Task DownloadAndLaunchApplicationUpdateAsync(AppUpdateService updater, AppReleaseInfo latest)
-	{
-		string updateDirectory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NOVA VPN Updates");
-		string installerPath = System.IO.Path.Combine(updateDirectory, "NOVA VPN Setup " + latest.Version.ToString(3) + " " + Guid.NewGuid().ToString("N") + ".exe");
-		bool installerStarted = false;
-		try
-		{
-			Toast("Скачиваю и проверяю установщик NOVA VPN " + latest.Version.ToString(3) + "…", Muted);
-			await updater.DownloadInstallerAsync(latest, installerPath);
-			if (closing) return;
-			int processId;
-			using (Process current = Process.GetCurrentProcess()) processId = current.Id;
-			ProcessStartInfo startInfo = AppUpdateService.CreateInstallerStartInfo(installerPath, AppDomain.CurrentDomain.BaseDirectory, processId);
-			using (Process process = Process.Start(startInfo))
-			{
-				if (process == null) throw new InvalidOperationException("Не удалось запустить установщик обновления.");
-			}
-			installerStarted = true;
-			Application.Current.Shutdown();
-		}
-		finally
-		{
-			if (!installerStarted) { try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { } }
-		}
-	}
+    private static bool ProtectionIdle(VpnOnlyControlReply vpn, ClaudeControlReply claude)
+        => vpn?.Result == GuardControlResult.Success && vpn.Snapshot?.Status == VpnOnlyStatus.Disabled &&
+           !vpn.Snapshot.WantsConnection && claude?.State?.Available == true &&
+           !claude.State.Active && string.IsNullOrEmpty(claude.Error) &&
+           claude.State.Protection?.Status == VpnOnlyStatus.Disabled && !claude.State.Protection.WantsConnection;
+
+    // Status only. The usual UI refresh can also schedule restoration of a protected session.
+    private async Task<bool> VerifyUpdateProtectionAsync()
+    {
+        if (!VpnOnlyAvailableInDesktop) return true;
+        using var deadline = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(4));
+        var vpn = await VpnOnlyControl.SendAsync(VpnOnlyCommand.Status, null, deadline.Token);
+        var claude = await ClaudeControl.SendAsync(ClaudeCommand.Status, null, deadline.Token);
+        return ProtectionIdle(vpn, claude) && vpn.Epoch == vpnOnlyReply?.Epoch &&
+            vpn.Revision == vpnOnlyReply?.Revision && claude.Epoch == claudeReply?.Epoch &&
+            claude.Revision == claudeReply?.Revision;
+    }
+
+    private bool IdleForApplicationUpdate()
+    {
+        bool serviceIdle = !VpnOnlyAvailableInDesktop ||
+            (!vpnOnlyBusy && !vpnOnlyUnavailable && claudeCommands.CurrentCount == 1 &&
+             !claudeUnavailable && ProtectionIdle(vpnOnlyReply, claudeReply));
+        return core.IsIdleForUpdate() && UpdateHandoff.IsIdle(core.Status, connectionRequested,
+            reconnectTimer.IsEnabled, closing || snapshotMode || startupRecoveryFailed || startupConnecting ||
+            profileSwitchInProgress || configuredFallbackBusy || multiServerApplyBusy || gamingTransitionBusy ||
+            monitorBusy || startupSettingsBusy || trafficModeGate.CurrentCount == 0,
+            serviceIdle && !openVpnDialog && gamingSession == null && gamingCancellation == null &&
+            !workloadStopUnconfirmed && workloadProxies?.HasEntries == false &&
+            zapret.LifecycleState == ZapretLifecycleState.Stopped && !zapret.IsRunning);
+    }
+
+    private void ExplainUpdateDelay()
+    {
+        if (!closing) Toast("Обновление отложено. Дождитесь отключения VPN и завершения сетевых операций, затем снова нажмите «Обновить».", Warning);
+    }
+
+    private async Task<bool> DownloadAndLaunchApplicationUpdateAsync(AppUpdateService updater, AppReleaseInfo latest, Func<bool> confirm)
+    {
+        string updateDirectory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NOVA VPN Updates");
+        string installerPath = System.IO.Path.Combine(updateDirectory, "NOVA VPN Setup " + latest.Version.ToString(3) + " " + Guid.NewGuid().ToString("N") + ".exe");
+        bool installerStarted = false, declined = false;
+        async Task Download()
+        {
+            Toast("Скачиваю и проверяю установщик NOVA VPN " + latest.Version.ToString(3) + "…", Muted);
+            await updater.DownloadInstallerAsync(latest, installerPath);
+        }
+        bool Launch()
+        {
+            int processId;
+            using (Process current = Process.GetCurrentProcess()) processId = current.Id;
+            ProcessStartInfo startInfo = AppUpdateService.CreateInstallerStartInfo(installerPath, AppDomain.CurrentDomain.BaseDirectory, processId);
+            if (!IdleForApplicationUpdate() || !trafficModeGate.Wait(0)) return false;
+            try
+            {
+                using (Process process = Process.Start(startInfo))
+                {
+                    if (process == null) throw new InvalidOperationException("Не удалось запустить установщик обновления.");
+                    installerStarted = true;
+                }
+                return true;
+            }
+            finally
+            {
+                if (!installerStarted) trafficModeGate.Release();
+            }
+        }
+        try
+        {
+            bool launched = await core.Updates.InstallAsync(IdleForApplicationUpdate,
+                () => { declined = !confirm(); return !declined; },
+                VerifyUpdateProtectionAsync, Download, Launch, () => Application.Current.Shutdown());
+            if (!launched && !declined) ExplainUpdateDelay();
+            return launched;
+        }
+        finally
+        {
+            if (!installerStarted) { try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { } }
+        }
+    }
 
 	private async Task<bool> CheckApplicationUpdatesOnStartupAsync()
 	{
@@ -1992,14 +2051,14 @@ public sealed partial class MainWindow : Window
 				Version installed = Assembly.GetExecutingAssembly().GetName().Version;
 				if (!AppUpdateService.IsUpdateAvailable(installed, latest.Version)) return false;
 
-				if (closing || state.SuppressUpdatePrompts) return false;
-				int choice = ShowApplicationUpdatePrompt(latest.Version);
-				if (choice == 2) { state.SuppressUpdatePrompts = true; StateStore.Save(state); }
-				if (choice != 0) return false;
-				installChosen = true;
-
-				await DownloadAndLaunchApplicationUpdateAsync(updater, latest);
-				return true;
+				if (closing || state.SuppressUpdatePrompts || !IdleForApplicationUpdate()) return false;
+                return await DownloadAndLaunchApplicationUpdateAsync(updater, latest, () =>
+                {
+                    int choice = ShowApplicationUpdatePrompt(latest.Version);
+                    if (choice == 2) { state.SuppressUpdatePrompts = true; StateStore.Save(state); }
+                    installChosen = choice == 0;
+                    return installChosen;
+                });
 			}
 		}
 		catch (Exception ex)
@@ -2015,16 +2074,18 @@ public sealed partial class MainWindow : Window
 		}
 	}
 
-	private int ShowApplicationUpdatePrompt(Version version)
+	private int ShowApplicationUpdatePrompt(Version version) => ApplicationUpdateDialog(version, true);
+
+	private int ApplicationUpdateDialog(Version version, bool startup)
 	{
 		int choice = 1;
 		Window dialog = new Window { Owner = this, Title = "Обновление NOVA VPN", Width = 540, SizeToContent = SizeToContent.Height, ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, Background = new SolidColorBrush(Bg), Foreground = new SolidColorBrush(TextColor), FontFamily = VisualDesign.InterfaceFont(state.Visual) };
 		StackPanel body = new StackPanel { Margin = new Thickness(24) };
 		body.Children.Add(T("Хотите обновиться?", 22, TextColor, FontWeights.SemiBold));
-		TextBlock details = T("На GitHub доступна NOVA VPN " + version.ToString(3) + ". Установщик будет скачан и запущен. Ваши ключи, профили и настройки сохраняются.", 13, Muted); details.TextWrapping = TextWrapping.Wrap; details.Margin = new Thickness(0, 12, 0, 20); body.Children.Add(details);
+		TextBlock details = T("На GitHub доступна NOVA VPN " + version.ToString(3) + ". После запуска установщика NOVA закроется. Если вы отмените установку, откройте NOVA снова. Ключи, профили и настройки сохраняются.", 13, Muted); details.TextWrapping = TextWrapping.Wrap; details.Margin = new Thickness(0, 12, 0, 20); body.Children.Add(details);
 		WrapPanel actions = new WrapPanel();
-		string[] labels = { "Да", "Возможно позже", "Больше не показывать" };
-		for (int i = 0; i < labels.Length; i++) { int answer = i; Button button = SmallButton(labels[i]); button.Margin = new Thickness(0, 0, 8, 8); button.IsDefault = i == 0; button.Click += delegate { choice = answer; dialog.Close(); }; actions.Children.Add(button); }
+		string[] labels = startup ? new[] { "Установить", "Позже", "Больше не показывать" } : new[] { "Установить", "Отмена" };
+		for (int i = 0; i < labels.Length; i++) { int answer = i; Button button = SmallButton(labels[i]); button.Margin = new Thickness(0, 0, 8, 8); button.IsDefault = i == 1; button.IsCancel = i == 1; button.Click += delegate { choice = answer; dialog.Close(); }; actions.Children.Add(button); }
 		body.Children.Add(actions); dialog.Content = body; dialog.ShowDialog(); return choice;
 	}
 
@@ -2254,9 +2315,16 @@ public sealed partial class MainWindow : Window
 		finally { startupSettingsBusy = false; }
 	}
 
-	public async Task RunWindowsBackgroundStartupAsync()
+	private bool CanAutoStartAfterUpdateCheck() => !closing && !core.Updates.Reserved &&
+        !startupCancellation.IsCancellationRequested && !connectionRequested && !reconnectTimer.IsEnabled &&
+        !profileSwitchInProgress && !configuredFallbackBusy && !gamingTransitionBusy && gamingSession == null &&
+        !openVpnDialog && core.IsIdleForUpdate();
+
+    public async Task RunWindowsBackgroundStartupAsync()
 	{
-		if (snapshotMode) return;
+		if (snapshotMode || closing) return;
+        using var autoStart = core.Updates.TryBeginTransition();
+        if (autoStart == null) return;
         if (startupRecoveryFailed) { ShowInTaskbar = true; Show(); return; }
 		if (!state.StartConnectedWithWindows) { Application.Current.Shutdown(); return; }
 		ShowInTaskbar = false;
@@ -4791,7 +4859,7 @@ public sealed partial class MainWindow : Window
 		updateLayout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 		StackPanel updateCopy = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
 		updateCopy.Children.Add(T("Версия " + ReleaseNotesService.CurrentVersionText, 11.0, TextColor, FontWeights.SemiBold));
-		TextBlock updateHint = T("GitHub проверяется при запуске. Кнопка «Обновить» скачивает последний установщик. Конфиги и VPN-ключи не меняются.", 9.5, Muted);
+		TextBlock updateHint = T("GitHub проверяется при запуске. Для установки отключите VPN и подтвердите обновление. Конфиги и VPN-ключи не меняются.", 9.5, Muted);
 		updateHint.TextWrapping = TextWrapping.Wrap;
 		updateHint.Margin = new Thickness(0.0, 3.0, 12.0, 0.0);
 		updateCopy.Children.Add(updateHint);
@@ -5101,6 +5169,8 @@ public sealed partial class MainWindow : Window
     private long? lastConnectClick;
     private async Task ToggleConnectionAsync()
 	{
+        using var toggle = core.Updates.TryBeginTransition();
+        if (toggle == null || closing) return;
         if (VpnOnlyAvailableInDesktop && await ToggleVpnOnlyFromHomeAsync()) return;
         if (collectionEditorBusy) { Toast("Закройте редактор коллекции перед подключением.", Warning); return; }
         if (configuredFallbackBusy)

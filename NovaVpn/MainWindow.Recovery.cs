@@ -19,7 +19,7 @@ public sealed partial class MainWindow
 
     private string AutomaticReconnectProfileId => state.Routing?.MultiServer?.DefaultProfileId ??
         state.Profiles.FirstOrDefault(p => p.Id == state.SelectedProfileId)?.Id;
-    private bool WantsAutomaticReconnect => !closing && !manualDisconnect && connectionRequested && state.AutoReconnect &&
+    private bool WantsAutomaticReconnect => !closing && !core.Updates.Reserved && !manualDisconnect && connectionRequested && state.AutoReconnect &&
         reconnectAttempt < 5 && state.Routing?.MultiServer?.RequiresRebinding != true && AutomaticReconnectProfileId != null && core.Status != CoreStatus.Connected;
     private bool RecoveryNetworkAvailable()
     {

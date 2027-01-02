@@ -257,6 +257,8 @@ public sealed partial class MainWindow
     private async Task ApplyGamingAsync()
     {
         if (!GamingEditable || gamingSelected == null) return;
+        using var transition = core.Updates.TryBeginTransition();
+        if (transition == null || closing) return;
         if (gamingAutomaticResult?.CanPlay != true || !IsGamingRecommendationCurrent(gamingSelected)) { gamingMessage = "Нет актуального подтверждения выигрыша у прямого соединения. Повторите подбор."; return; }
         gamingTransitionBusy = true;
         try {

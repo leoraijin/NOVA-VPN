@@ -26,6 +26,8 @@ public sealed partial class MainWindow
     private void ShowOpenVpn(string file)
     {
         if(snapshotMode || closing || openVpnDialog)return;
+        using var transition = core.Updates.TryBeginTransition();
+        if (transition == null) return;
         openVpnDialog=true;
         try { OpenVpnDialog(file); }
         catch(Exception){Toast("Не удалось открыть хранилище OpenVPN. Сохранённые профили не изменены.",Warning);}

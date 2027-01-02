@@ -36,7 +36,9 @@ public sealed partial class MainWindow
     private async Task SendClaudeAsync(ClaudeCommand command, IEnumerable<string> applications = null,
         VpnProfile profile = null, bool ipv4 = true, bool ipv6 = false, ClaudeExitPin pin = null)
     {
-        if (closing) return;
+        if (closing || core.Updates.Reserved) return;
+        using var transition = command == ClaudeCommand.Status ? null : core.Updates.TryBeginTransition();
+        if (command != ClaudeCommand.Status && transition == null) return;
         if (command == ClaudeCommand.Status)
         {
             if (!claudeCommands.Wait(0)) return;

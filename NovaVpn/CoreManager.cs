@@ -295,6 +295,15 @@ public sealed partial class CoreManager : IDisposable
     }
 
     internal bool HasOwnedRuntime { get { lock(routingSnapshotSync) return process!=null; } }
+    internal readonly UpdateHandoff Updates = new UpdateHandoff();
+
+    internal bool IsIdleForUpdate()
+    {
+        lock (routingSnapshotSync)
+            return Status == CoreStatus.Disconnected && process == null && configPath == null &&
+                activeProbe == null && activeReadiness == null && connectedProfile == null;
+    }
+
     internal int RuntimeGeneration => System.Threading.Volatile.Read(ref startGeneration);
 
 	public CoreStatus Status { get; private set; }
@@ -354,6 +363,8 @@ public sealed partial class CoreManager : IDisposable
 
 	public async Task StartAsync(VpnProfile profile, RoutingSettings routing, System.Collections.Generic.IEnumerable<VpnProfile> profiles = null)
 	{
+        using var transition = Updates.TryBeginTransition();
+        if (transition == null) throw new InvalidOperationException("Запускается установщик NOVA VPN.");
         // Gaming probes own separate SOCKS-only cores and private configs. They must not
         // prevent the normal VPN from reconnecting after an unrelated network outage.
 		if (Status != CoreStatus.Connected && Status != CoreStatus.Connecting)
@@ -638,6 +649,7 @@ public sealed partial class CoreManager : IDisposable
     public void Stop() => StopRuntime(null,null);
     private int? StopRuntime(int? expectedGeneration,Process expectedProcess)
     {
+        using var stopTransition = Updates.TryBeginTransition();
         Process owned; string ownedPath; ActiveCoreProbe ownedProbe; VpnEngine ownedEngine; int generation; VerificationOperation ownedVerification;TunnelRoutingReadiness ownedReadiness;
         lock(routingSnapshotSync){
             if(expectedGeneration.HasValue&&(expectedGeneration.Value!=RuntimeGeneration||!ReferenceEquals(process,expectedProcess)))return null;

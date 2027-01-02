@@ -50,7 +50,9 @@ public sealed partial class MainWindow
 
     private async Task SendVpnOnlyAsync(VpnOnlyCommand command, IEnumerable<string> paths = null, VpnProfile profile = null)
     {
-        if (vpnOnlyBusy || closing) return;
+        if (vpnOnlyBusy || closing || core.Updates.Reserved) return;
+        using var transition = command == VpnOnlyCommand.Status ? null : core.Updates.TryBeginTransition();
+        if (command != VpnOnlyCommand.Status && transition == null) return;
         vpnOnlyBusy = true;
         try
         {
