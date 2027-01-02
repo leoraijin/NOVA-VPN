@@ -2036,21 +2036,34 @@ public sealed partial class MainWindow : Window
     {
         string updateDirectory = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "NOVA VPN Updates");
         string installerPath = System.IO.Path.Combine(updateDirectory, "NOVA VPN Setup " + latest.Version.ToString(3) + " " + Guid.NewGuid().ToString("N") + ".exe");
-        bool submitted = false, declined = false;
+        bool downloaded = false, submitted = false, declined = false;
+        System.IO.FileStream verified = null;
+        void ReleaseHandle()
+        {
+            try { verified?.Dispose(); } catch { }
+            verified = null;
+        }
         ProcessStartInfo startInfo = null;
         async Task Download()
         {
             Toast("Скачиваю и проверяю установщик NOVA VPN " + latest.Version.ToString(3) + "…", Muted);
             await updater.DownloadInstallerAsync(latest, installerPath);
+            downloaded = true;
             using var current = Process.GetCurrentProcess();
             startInfo = AppUpdateService.CreateInstallerStartInfo(installerPath, AppDomain.CurrentDomain.BaseDirectory, current.Id);
+            verified = await Task.Run(() => AppUpdateService.OpenVerifiedInstaller(latest, startInfo.FileName));
         }
         UpdateHandoff.IInstaller Launch()
         {
             var owner = new UpdateInstaller();
-            owner.Child = Process.Start(startInfo);
-            submitted = true;
-            return owner.Child == null ? null : owner;
+            try
+            {
+                if (verified == null || !verified.CanRead) throw new InvalidOperationException("Проверка установщика не завершена.");
+                owner.Child = Process.Start(startInfo);
+                submitted = true;
+                return owner.Child == null ? null : owner;
+            }
+            finally { ReleaseHandle(); }
         }
         try
         {
@@ -2063,7 +2076,8 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            if (!submitted) { try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { } }
+            ReleaseHandle();
+            if (downloaded && !submitted) { try { if (File.Exists(installerPath)) File.Delete(installerPath); } catch { } }
         }
     }
 

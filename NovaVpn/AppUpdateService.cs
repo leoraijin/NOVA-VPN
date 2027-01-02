@@ -5,7 +5,9 @@ using System.Globalization;
 using System.IO;
 using System.Net.Http;
 using System.Security.Cryptography;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 
 namespace NovaVpn;
@@ -56,15 +58,21 @@ public sealed class AppUpdateService : IDisposable
 	private const long MaximumInstallerSize = 200L * 1024L * 1024L;
 	public static string LatestReleasePageUrl => "https://github.com/" + Owner + "/" + Repository + "/releases/latest";
 
-	private readonly HttpClient client = new HttpClient();
-	private readonly HttpClient downloadClient = new HttpClient();
+    private readonly HttpClient client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+    private readonly HttpClient downloadClient;
+    private readonly TimeSpan downloadDeadline;
 
-	public AppUpdateService()
-	{
+    public AppUpdateService() : this(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false },
+        TimeSpan.FromMinutes(3)) { }
+
+    internal AppUpdateService(HttpMessageHandler handler, TimeSpan deadline)
+    {
+        downloadClient = new HttpClient(handler);
+        downloadDeadline = deadline;
 		client.Timeout = TimeSpan.FromSeconds(15);
 		client.DefaultRequestHeaders.UserAgent.ParseAdd("NOVA-VPN-Desktop/2.3.15");
 		client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-		downloadClient.Timeout = TimeSpan.FromMinutes(3);
+		downloadClient.Timeout = Timeout.InfiniteTimeSpan;
 		downloadClient.DefaultRequestHeaders.UserAgent.ParseAdd("NOVA-VPN-Desktop/2.3.15");
 	}
 
@@ -73,7 +81,8 @@ public sealed class AppUpdateService : IDisposable
 		string endpoint = "https://api.github.com/repos/" + Uri.EscapeDataString(Owner) + "/" + Uri.EscapeDataString(Repository) + "/releases/latest";
 		using (HttpResponseMessage response = await client.GetAsync(endpoint))
 		{
-			response.EnsureSuccessStatusCode();
+            if (response.StatusCode != System.Net.HttpStatusCode.OK)
+                throw new HttpRequestException("GitHub не вернул сведения о релизе.");
 			return ParseLatestRelease(await response.Content.ReadAsStringAsync());
 		}
 	}
@@ -88,15 +97,108 @@ public sealed class AppUpdateService : IDisposable
 		return installedVersion != null && releaseVersion != null && releaseVersion.CompareTo(installedVersion) > 0;
 	}
 
-	public async Task DownloadInstallerAsync(AppReleaseInfo release, string destinationPath)
-	{
-		if (release == null || !IsInstallerDownloadUrl(release.DownloadUrl, release.Tag, release.AssetName))
-			throw new InvalidDataException("Ссылка установщика NOVA VPN не прошла проверку.");
-		if (release.Size <= 0 || release.Size > MaximumInstallerSize)
-			throw new InvalidDataException("Размер установщика NOVA VPN не прошёл проверку.");
-		if (String.IsNullOrWhiteSpace(release.Sha256) || release.Sha256.Length != 64 ||
-			!System.Linq.Enumerable.All(release.Sha256, Uri.IsHexDigit))
-			throw new InvalidDataException("GitHub не предоставил SHA-256 установщика. Автоматический запуск отменён.");
+    // Signed query strings are opaque. Match the original path before URI normalization.
+    private static bool IsAssetLocation(Uri uri)
+    {
+        if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != Uri.UriSchemeHttps ||
+            uri.Port != 443 || uri.UserInfo.Length != 0 || uri.Fragment.Length != 0) return false;
+        string original = uri.OriginalString;
+        if (original.IndexOfAny(new[] { '#', '\\', '\r', '\n', '\t', ' ' }) >= 0) return false;
+        string path = original.Split('?')[0];
+        return Regex.IsMatch(path,
+            @"\Ahttps://(?:release-assets|objects|github-releases)\.githubusercontent\.com(?::443)?/github-production-release-asset(?:-2e65be)?/[1-9][0-9]*/[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
+
+    private static async Task<T> Bounded<T>(Task<T> operation, Task deadline)
+    {
+        if (await Task.WhenAny(operation, deadline).ConfigureAwait(false) == operation)
+            return await operation.ConfigureAwait(false);
+        // Some Framework streams ignore cancellation. Observe late faults and close late responses.
+        _ = operation.ContinueWith(t => {
+            if (t.IsFaulted) { _ = t.Exception; return; }
+            if (!t.IsCanceled && t.Result is IDisposable resource)
+                try { resource.Dispose(); } catch { }
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        throw new TimeoutException("Время загрузки установщика истекло.");
+    }
+
+    private async Task<HttpResponseMessage> GetInstallerAsync(Uri address, Task deadline, CancellationToken token)
+    {
+        for (int hop = 0; ; hop++)
+        {
+            token.ThrowIfCancellationRequested();
+            var response = await Bounded(downloadClient.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, token),
+                deadline).ConfigureAwait(false);
+            bool keep = false;
+            try
+            {
+                var final = response.RequestMessage?.RequestUri;
+                if (final != null && (!final.Equals(address) || (hop > 0 && !IsAssetLocation(final))))
+                    throw new InvalidDataException("Неожиданный адрес ответа установщика.");
+                int code = (int)response.StatusCode;
+                if (code == 200 && response.Content != null && response.Content.Headers.ContentRange == null)
+                {
+                    keep = true;
+                    return response;
+                }
+                if (hop >= 3 || (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) ||
+                    !IsAssetLocation(response.Headers.Location))
+                    throw new InvalidDataException("GitHub не вернул полный установщик по разрешённому адресу.");
+                address = response.Headers.Location;
+            }
+            finally { if (!keep) response.Dispose(); }
+        }
+    }
+
+    private static void ValidateRelease(AppReleaseInfo release)
+    {
+        if (release == null || !IsInstallerDownloadUrl(release.DownloadUrl, release.Tag, release.AssetName))
+            throw new InvalidDataException("Ссылка установщика NOVA VPN не прошла проверку.");
+        if (!TryReleaseVersion(release.Tag.TrimStart('v','V'), out var expected) ||
+            expected != release.Version || !TryReleaseVersion(Path.GetFileNameWithoutExtension(release.AssetName).Substring("NOVA.VPN.Setup.".Length), out var asset)
+            || asset != expected)
+            throw new InvalidDataException("Версии тега и установщика не совпадают.");
+        if (release.Size <= 0 || release.Size > MaximumInstallerSize)
+            throw new InvalidDataException("Размер установщика NOVA VPN не прошёл проверку.");
+        if (release.Sha256 == null || !Regex.IsMatch(release.Sha256, @"\A[0-9a-fA-F]{64}\z"))
+            throw new InvalidDataException("GitHub не предоставил SHA-256 установщика. Автоматический запуск отменён.");
+    }
+
+    private static void VerifyBytes(FileStream file, AppReleaseInfo release)
+    {
+        if (file.Length != release.Size || file.ReadByte() != 'M' || file.ReadByte() != 'Z')
+            throw new InvalidDataException("Размер или формат установщика изменился.");
+        file.Position = 0;
+        using var sha = SHA256.Create();
+        string actual = BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "");
+        if (!String.Equals(actual, release.Sha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("SHA-256 установщика не совпадает с опубликованным GitHub.");
+    }
+
+    // The caller holds this read-only handle through ShellExecute, including the elevation prompt.
+    internal static FileStream OpenVerifiedInstaller(AppReleaseInfo release, string path)
+    {
+        ValidateRelease(release);
+        string full = Path.GetFullPath(path);
+        if (((File.GetAttributes(full) | File.GetAttributes(Path.GetDirectoryName(full))) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("Недопустимый путь установщика.");
+        var file = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read);
+        try
+        {
+            VerifyBytes(file, release);
+            var info = System.Diagnostics.FileVersionInfo.GetVersionInfo(full);
+            var actual = new Version(info.FileMajorPart, info.FileMinorPart, info.FileBuildPart, info.FilePrivatePart);
+            if (String.IsNullOrEmpty(info.FileVersion) || actual != release.Version)
+                throw new InvalidDataException("Версия файла установщика не совпадает с релизом.");
+            return file;
+        }
+        catch { file.Dispose(); throw; }
+    }
+
+    public async Task DownloadInstallerAsync(AppReleaseInfo release, string destinationPath)
+    {
+        ValidateRelease(release);
 		if (String.IsNullOrWhiteSpace(destinationPath)) throw new ArgumentException("Не указан путь сохранения установщика.", nameof(destinationPath));
 
 		string fullPath = Path.GetFullPath(destinationPath);
@@ -107,48 +209,40 @@ public sealed class AppUpdateService : IDisposable
 		bool fileCreated = false;
 		try
 		{
-			using (HttpResponseMessage response = await downloadClient.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead))
-			{
-				response.EnsureSuccessStatusCode();
+            using var timeout = new CancellationTokenSource(downloadDeadline);
+            var token = timeout.Token;
+            var deadline = Task.Delay(Timeout.Infinite, token);
+            using (var response = await GetInstallerAsync(new Uri(release.DownloadUrl), deadline, token).ConfigureAwait(false))
+            {
 				long? contentLength = response.Content.Headers.ContentLength;
 				if (contentLength.HasValue && contentLength.Value != release.Size)
 					throw new InvalidDataException("Размер установщика NOVA VPN не совпадает с данными GitHub.");
 
 				long written = 0;
-				using (Stream input = await response.Content.ReadAsStreamAsync())
-				using (FileStream output = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+				using (Stream input = await Bounded(response.Content.ReadAsStreamAsync(), deadline).ConfigureAwait(false))
+				using (FileStream output = new FileStream(fullPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
 				{
 					fileCreated = true;
 					byte[] buffer = new byte[65536];
 					int read;
-					while ((read = await input.ReadAsync(buffer, 0, buffer.Length)) > 0)
+					while ((read = await Bounded(input.ReadAsync(buffer, 0, buffer.Length, token), deadline).ConfigureAwait(false)) > 0)
 					{
 						written += read;
 						if (written > MaximumInstallerSize || written > release.Size)
 							throw new InvalidDataException("Скачанный установщик NOVA VPN превышает допустимый размер.");
-						await output.WriteAsync(buffer, 0, read);
+						token.ThrowIfCancellationRequested();
+						await output.WriteAsync(buffer, 0, read, token).ConfigureAwait(false);
 					}
-					output.Flush(true);
+					await output.FlushAsync(token).ConfigureAwait(false);
 				}
 
 				if (written != release.Size) throw new InvalidDataException("Установщик NOVA VPN скачан не полностью.");
 			}
 
-			using (FileStream installer = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
-			{
-				if (installer.Length < 2 || installer.ReadByte() != 'M' || installer.ReadByte() != 'Z')
-					throw new InvalidDataException("Скачанный файл не является Windows-установщиком.");
-				if (!String.IsNullOrWhiteSpace(release.Sha256))
-				{
-					installer.Position = 0;
-					using (SHA256 sha256 = SHA256.Create())
-					{
-						string actualHash = BitConverter.ToString(sha256.ComputeHash(installer)).Replace("-", "").ToLowerInvariant();
-						if (!String.Equals(actualHash, release.Sha256, StringComparison.OrdinalIgnoreCase))
-							throw new InvalidDataException("SHA-256 установщика не совпадает с опубликованным GitHub.");
-					}
-				}
-			}
+            token.ThrowIfCancellationRequested();
+            using (var installer = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                VerifyBytes(installer, release);
+            token.ThrowIfCancellationRequested();
 			complete = true;
 		}
 		finally
@@ -165,11 +259,10 @@ public sealed class AppUpdateService : IDisposable
 		if (String.IsNullOrWhiteSpace(json)) throw new InvalidOperationException("GitHub вернул пустые сведения о релизе.");
 		Dictionary<string, object> release = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
 		string tag = StringValue(release, "tag_name");
-		Version version;
-		if (!Version.TryParse(tag.TrimStart('v', 'V'), out version)) throw new InvalidOperationException("Тег релиза NOVA VPN имеет некорректный формат версии.");
-		if (version.Revision < 0) version = new Version(version.Major, version.Minor, version.Build, 0);
+        if (!TryReleaseVersion(tag.TrimStart('v','V'), out var version))
+            throw new InvalidOperationException("Тег релиза NOVA VPN имеет некорректный формат версии.");
 		string htmlUrl = StringValue(release, "html_url");
-		if (!IsReleasePageUrl(htmlUrl)) throw new InvalidOperationException("Ссылка релиза NOVA VPN не прошла проверку.");
+		if (htmlUrl != "https://github.com/" + Owner + "/" + Repository + "/releases/tag/" + tag) throw new InvalidOperationException("Ссылка релиза NOVA VPN не прошла проверку.");
 		if (!release.TryGetValue("assets", out object rawAssets) || !(rawAssets is IEnumerable assets)) throw new InvalidOperationException("В релизе NOVA VPN нет установщика.");
 
 		foreach (object rawAsset in assets)
@@ -183,10 +276,7 @@ public sealed class AppUpdateService : IDisposable
 				: "";
 			if (String.IsNullOrWhiteSpace(versionedName) || !versionedName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) continue;
 			versionedName = versionedName.Substring(0, versionedName.Length - 4);
-			Version assetVersion;
-			if (!Version.TryParse(versionedName, out assetVersion)) continue;
-			if (assetVersion.Revision < 0) assetVersion = new Version(assetVersion.Major, assetVersion.Minor, assetVersion.Build, 0);
-			if (assetVersion != version) continue;
+            if (!TryReleaseVersion(versionedName, out var assetVersion) || assetVersion != version) continue;
 
 			string url = StringValue(asset, "browser_download_url");
 			if (!IsInstallerDownloadUrl(url, tag, name)) throw new InvalidOperationException("Ссылка установщика NOVA VPN не прошла проверку.");
@@ -208,26 +298,22 @@ public sealed class AppUpdateService : IDisposable
 		throw new InvalidOperationException("В последнем релизе GitHub не найден установщик Windows для этой версии.");
 	}
 
-	private static bool IsReleasePageUrl(string value)
-	{
-		if (!Uri.TryCreate(value, UriKind.Absolute, out Uri uri)) return false;
-		string expectedPath = "/" + Owner + "/" + Repository + "/releases/";
-		return String.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-			&& String.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
-			&& uri.AbsolutePath.StartsWith(expectedPath, StringComparison.OrdinalIgnoreCase);
-	}
+    private static bool TryReleaseVersion(string text, out Version version)
+    {
+        if (!Version.TryParse(text, out version) || version.Build < 0) return false;
+        if (version.Revision < 0) version = new Version(version.Major, version.Minor, version.Build, 0);
+        return true;
+    }
 
-	private static bool IsInstallerDownloadUrl(string value, string tag, string assetName)
-	{
-		if (!Uri.TryCreate(value, UriKind.Absolute, out Uri uri)) return false;
-		string expectedPrefix = "/" + Owner + "/" + Repository + "/releases/download/" + Uri.EscapeDataString(tag) + "/";
-		bool trustedReleaseUrl = String.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
-			&& String.Equals(uri.Host, "github.com", StringComparison.OrdinalIgnoreCase)
-			&& uri.AbsolutePath.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase);
-		if (!trustedReleaseUrl) return false;
-		string actualAssetName = Uri.UnescapeDataString(uri.AbsolutePath.Substring(expectedPrefix.Length));
-		return String.Equals(actualAssetName, assetName, StringComparison.OrdinalIgnoreCase);
-	}
+    private static bool IsInstallerDownloadUrl(string value, string tag, string assetName)
+    {
+        if (tag == null || !Regex.IsMatch(tag, @"\A[vV]?[0-9]+(?:\.[0-9]+){2,3}\z") ||
+            assetName == null || !Regex.IsMatch(assetName,
+                @"\A(?:NOVA VPN Setup |NOVA\.VPN\.Setup\.)[0-9]+(?:\.[0-9]+){2,3}\.exe\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)) return false;
+        return value == "https://github.com/" + Owner + "/" + Repository + "/releases/download/" +
+            tag + "/" + Uri.EscapeDataString(assetName);
+    }
 
 	private static string StringValue(Dictionary<string, object> data, string key)
 	{
