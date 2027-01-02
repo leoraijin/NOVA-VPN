@@ -13,6 +13,15 @@ namespace NovaVpn;
 public sealed partial class MainWindow
 {
     private bool openVpnDialog;
+    private bool openVpnStopUnconfirmed;
+
+    // Sticky for this desktop lifetime. A later successful session cannot prove the prior exit.
+    private void CloseOpenVpnSession(OpenVpnSession owned)
+    {
+        if (owned == null) return;
+        try { owned.Dispose(); }
+        finally { if (!owned.StopConfirmed) openVpnStopUnconfirmed = true; }
+    }
     private Button OpenVpnButton()
     {
         var b=SmallButton("OpenVPN");
@@ -122,7 +131,10 @@ public sealed partial class MainWindow
         async Task Stop(){
             busy=true;timer.Stop();Refresh();status.Text="Отключение…";
             var owned=session;
-            try{await Task.Run(()=>owned.Dispose());status.Text="Отключено.";}
+            try{
+                await Task.Run(()=>CloseOpenVpnSession(owned));
+                status.Text=owned.StopConfirmed ? "Отключено." : "Не удалось подтвердить остановку OpenVPN.";
+            }
             finally{session=null;busy=false;Refresh();}
         }
         toggle.Click+=async delegate{
@@ -139,7 +151,7 @@ public sealed partial class MainWindow
                 await Task.Run(()=>attempt.Start(profile,login,secret));
                 session=attempt;timer.Start();
             }catch(Exception e){
-                attempt.Dispose();
+                CloseOpenVpnSession(attempt);
                 status.Text=e is FormatException || e is TunnelLeaseBusyException || e.Message==OpenVpnSession.Required ?
                     e.Message : "Запуск OpenVPN не удался. Проверьте установку движка.";
             }finally{secret=null;login=null;busy=false;Refresh();}
@@ -147,7 +159,7 @@ public sealed partial class MainWindow
         timer.Tick+=delegate{
             if(session==null || busy)return;
             status.Text=session.Status;
-            if(!session.Running){timer.Stop();session.Dispose();session=null;Refresh();}
+            if(!session.Running){timer.Stop();CloseOpenVpnSession(session);session=null;Refresh();}
         };
         close.Click+=delegate{window.Close();};
         window.Closing+=async (_,args)=>{
@@ -156,6 +168,6 @@ public sealed partial class MainWindow
         };
         if(file!=null)window.ContentRendered+=delegate{var path=file;file=null;if(path!=null)Import(path);};
         Refresh();
-        try{window.ShowDialog();}finally{timer.Stop();session?.Dispose();password.Clear();}
+        try{window.ShowDialog();}finally{timer.Stop();CloseOpenVpnSession(session);password.Clear();}
     }
 }

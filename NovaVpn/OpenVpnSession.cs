@@ -21,6 +21,7 @@ internal sealed class OpenVpnSession : IDisposable
     MachineTunnelLease lease;
     SafeFileHandle job;
     volatile string message="Подключение…";
+    internal bool StopConfirmed { get; private set; } = true;
     internal bool Running => process!=null && !process.HasExited;
     internal string Status => Running ? message : failure ?? "OpenVPN завершил работу. Проверьте драйвер, сервер и профиль.";
     volatile string failure;
@@ -61,7 +62,8 @@ internal sealed class OpenVpnSession : IDisposable
         info.EnvironmentVariables["PATH"]=dir+";"+Environment.SystemDirectory+";"+Environment.GetFolderPath(Environment.SpecialFolder.Windows);
         process=new Process{StartInfo=info};
         process.OutputDataReceived+=Observe; process.ErrorDataReceived+=Observe;
-        if(!lease.StartChild(process)) throw new InvalidOperationException();
+        StopConfirmed=false;
+        if(!lease.StartChild(process)) { StopConfirmed=true; throw new InvalidOperationException(); }
         // The child cannot start a connection until we supply its config over the pipe.
         job=OwnedCoreProcess.AttachOpenVpnJob(process);
         process.BeginOutputReadLine(); process.BeginErrorReadLine();
@@ -86,7 +88,10 @@ internal sealed class OpenVpnSession : IDisposable
     {
         try {
             if(process!=null){
-                try{if(!process.HasExited){exit?.Set();if(!process.WaitForExit(6000))process.Kill();}}
+                try {
+                    if(!process.HasExited) { exit?.Set(); if(!process.WaitForExit(6000))process.Kill(); }
+                    StopConfirmed=process.HasExited || process.WaitForExit(2000);
+                }
                 catch(InvalidOperationException){}
                 catch(System.ComponentModel.Win32Exception){}
             }

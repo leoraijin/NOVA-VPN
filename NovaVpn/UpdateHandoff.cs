@@ -41,9 +41,20 @@ internal sealed class UpdateHandoff
         => status == CoreStatus.Disconnected && !requested && !reconnectPending &&
            !operationBusy && otherModesIdle;
 
-    // A connection wins during confirmation/download, even if it also stops before completion.
+    internal static bool AllowsInstallation(bool manualRequired, bool openVpnStopUnconfirmed)
+        => !manualRequired && !openVpnStopUnconfirmed;
+
+    internal enum Notice { Waiting, Unknown, Exited }
+    internal interface IInstaller : IDisposable
+    {
+        bool ExitConfirmed { get; }
+    }
+
+    // Only an exception before the shell returns, e.g. declined UAC, proves a failed launch.
+    // A null process from the shell is ambiguous. Never free either gate on that evidence.
     internal async Task<bool> InstallAsync(Func<bool> idle, Func<bool> confirm,
-        Func<Task<bool>> verifyProtection, Func<Task> download, Func<bool> launch, Action shutdown)
+        Func<Task> download, SemaphoreSlim traffic, Func<IInstaller> launch, Action shutdown,
+        Action<Notice> notify, Func<Task> nextObservation)
     {
         long ticket;
         lock (sync)
@@ -51,27 +62,59 @@ internal sealed class UpdateHandoff
             if (reserved || transitions != 0) return false;
             ticket = revision;
         }
-        if (!idle() || !confirm() || !idle() || !await verifyProtection() || !idle()) return false;
+        if (!idle() || !confirm() || !idle()) return false;
         lock (sync) if (reserved || revision != ticket) return false;
         await download();
-        if (!idle() || !await verifyProtection()) return false;
         lock (sync)
         {
             if (reserved || revision != ticket || transitions != 0) return false;
             reserved = true;
         }
-        bool started = false;
+
+        bool acquired = false, mayRelease = true;
+        IInstaller installer = null;
+        void Report(Notice message)
+        {
+            try { notify(message); }
+            catch (Exception) { } // A failed notification cannot change ownership.
+        }
         try
         {
-            if (!idle() || !launch()) return false;
-            started = true;
-            shutdown();
-            return true;
+            if (!idle() || !traffic.Wait(0)) return false;
+            acquired = true;
+            installer = launch();
+            mayRelease = false;
+            if (installer == null) { Report(Notice.Unknown); return true; }
+
+            Notice? last = null;
+            try { shutdown(); }
+            catch (Exception) { Report(Notice.Waiting); last = Notice.Waiting; }
+
+            // WPF normally terminates before this continuation. If it stays open, observe
+            // the original handle only. No timeout or PID lookup can establish exit.
+            while (true)
+            {
+                await nextObservation();
+                Notice current = Notice.Waiting;
+                try
+                {
+                    if (installer.ExitConfirmed) { mayRelease = true; break; }
+                }
+                catch (Exception) { current = Notice.Unknown; }
+                if (last != current) Report(current);
+                last = current;
+            }
         }
         finally
         {
-            // Once launched, block reentrant starts through the deferred WPF shutdown.
-            if (!started) lock (sync) reserved = false;
+            if (mayRelease)
+            {
+                if (acquired) traffic.Release();
+                lock (sync) reserved = false;
+                try { installer?.Dispose(); } catch (Exception) { }
+            }
         }
+        Report(Notice.Exited);
+        return true;
     }
 }
